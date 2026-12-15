@@ -268,3 +268,10 @@ build --release 均完成。证据：GitHub Actions run 页面。上一个稳定
 - **测试**：`mdm-ipc` 6、`mdm-app` 9（含桥接协议 4 + 提交后启动 worker 1）、`rustcatch-nmhost` 12（含真实
   管道/套接字端到端 2）。本机用 `CARGO_TARGET_DIR=C:/Users/admin/rc-target` 规避路径空格导致的 dlltool 失败后
   全部通过；并用真实 `rustcatch.exe` + `rustcatch-nmhost.exe` 进程跑通握手 → prepare(prepared) → commit(queued)。
+
+### v0.1.7 发布与验证（2026-12-15）
+
+- 提交：`49b112d`（release.yml ffmpeg 资产动态解析）、`46e7c0a`（浏览器接管端到端）、`9f5232d`（桥接就绪等待/连接重试/Unix 类型）、`82e91e1`（macOS 套接字短路径）。
+- CI run **49531677507**：4/4 jobs success；Windows / Ubuntu / macOS 三平台 `cargo check` + `cargo test` 全部通过（本机 Windows GNU 工具链在无空格 `CARGO_TARGET_DIR` 下实测 76 passed / 0 failed）。
+- Release run **49532904618**（tag `v0.1.7`）success；资产 `rustcatch-win64-portable-unsigned-test.zip` 212,016,042 B，SHA-256 `454dc46d36b53db5efe237872e9445cad817d834446f2d86ce760d529aee5069`；范围请求核对包内 `extension/background.js` 17,581 B、`manifest.json` 1,278 B（含 key）、`rustcatch.exe` 8,579,072 B、`rustcatch-nmhost.exe` 1,136,128 B、`rustcatch-cli.exe` 650,240 B。
+- 真机边界：扩展在 Chrome/Edge 里的实际拦截仍待用户加载 `extension/` 后目测确认（本机未自动加载扩展）。
