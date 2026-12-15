@@ -70,8 +70,12 @@ jobs:
           $denoSha = (Get-FileHash -Algorithm SHA256 $denoPath).Hash.ToLowerInvariant()
 
           $ffmpegRelease = Invoke-RestMethod -Headers $headers 'https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/latest'
-          $ffmpegAsset = $ffmpegRelease.assets | Where-Object { $_.name -eq 'ffmpeg-n9.0-latest-win64-gpl-9.0.zip' } | Select-Object -First 1
-          if (-not $ffmpegAsset) { throw 'ffmpeg n9.0 win64 gpl asset not found' }
+          $ffmpegAsset = $ffmpegRelease.assets |
+            Where-Object { $_.name -match '^ffmpeg-(n\d+\.\d+)-latest-win64-gpl-\d+\.\d+\.zip$' } |
+            Sort-Object { [version]($_.name -replace '^ffmpeg-n(\d+\.\d+)-.*$', '$1') } -Descending |
+            Select-Object -First 1
+          if (-not $ffmpegAsset) { throw 'ffmpeg win64 gpl asset not found in BtbN/FFmpeg-Builds latest release' }
+          $ffmpegVersion = $ffmpegAsset.name -replace '^ffmpeg-(n\d+\.\d+)-latest-win64-gpl-\d+\.\d+\.zip$', '$1'
           $ffmpegZip = Join-Path $dist 'ffmpeg.zip'
           Invoke-WebRequest -Headers $headers -Uri $ffmpegAsset.browser_download_url -OutFile $ffmpegZip
           $ffmpegTmp = Join-Path $dist 'ffmpeg-unpack'
@@ -89,7 +93,7 @@ jobs:
           $manifest = [ordered]@{
             schema_version = 1
             project = 'RustCatch'
-            component_set_id = "ytdlp-$ytdlpVersion-deno-$denoVersion-ffmpeg-n9.0"
+            component_set_id = "ytdlp-$ytdlpVersion-deno-$denoVersion-ffmpeg-$ffmpegVersion"
             status = 'resolved_verified'
             resolved_at_utc = (Get-Date).ToUniversalTime().ToString('o')
             platform_triple = 'x86_64-pc-windows-msvc'
@@ -97,8 +101,8 @@ jobs:
               [ordered]@{ id = 'yt-dlp'; role = 'extract_transfer_postprocess'; version = $ytdlpVersion; sha256 = $ytdlpSha; relative_executable = 'components/yt-dlp/yt-dlp.exe'; compatibility_verified = $true; status = 'verified'; source_url = $ytdlpAsset.browser_download_url; license = 'Unlicense' }
               [ordered]@{ id = 'yt-dlp-ejs'; role = 'bundled_signature_solver'; version = $ytdlpVersion; sha256 = $ytdlpSha; relative_executable = 'components/yt-dlp/yt-dlp.exe'; compatibility_verified = $true; status = 'bundled_in_yt_dlp_executable'; source_url = $ytdlpAsset.browser_download_url; license = 'Unlicense and bundled notices' }
               [ordered]@{ id = 'deno'; role = 'javascript_runtime'; version = $denoVersion; sha256 = $denoSha; relative_executable = 'components/deno/deno.exe'; compatibility_verified = $true; status = 'verified'; source_url = $denoAsset.browser_download_url; license = 'MIT' }
-              [ordered]@{ id = 'ffmpeg'; role = 'mux_transcode'; version = 'n9.0'; sha256 = $ffmpegSha; relative_executable = 'components/ffmpeg/ffmpeg.exe'; compatibility_verified = $true; status = 'verified'; source_url = $ffmpegAsset.browser_download_url; license = 'GPL-3.0-or-later' }
-              [ordered]@{ id = 'ffprobe'; role = 'media_inspection'; version = 'n9.0'; sha256 = $ffprobeSha; relative_executable = 'components/ffmpeg/ffprobe.exe'; compatibility_verified = $true; status = 'verified'; source_url = $ffmpegAsset.browser_download_url; license = 'GPL-3.0-or-later' }
+              [ordered]@{ id = 'ffmpeg'; role = 'mux_transcode'; version = $ffmpegVersion; sha256 = $ffmpegSha; relative_executable = 'components/ffmpeg/ffmpeg.exe'; compatibility_verified = $true; status = 'verified'; source_url = $ffmpegAsset.browser_download_url; license = 'GPL-3.0-or-later' }
+              [ordered]@{ id = 'ffprobe'; role = 'media_inspection'; version = $ffmpegVersion; sha256 = $ffprobeSha; relative_executable = 'components/ffmpeg/ffprobe.exe'; compatibility_verified = $true; status = 'verified'; source_url = $ffmpegAsset.browser_download_url; license = 'GPL-3.0-or-later' }
             )
             note = 'Generated in GitHub Actions from official release assets. Hashes are computed from the exact bundled files.'
           }
