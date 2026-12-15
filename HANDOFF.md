@@ -407,3 +407,21 @@ build --release 均完成。证据：GitHub Actions run 页面。上一个稳定
 - 已下载核对 zip：`extension/background.js` 28,349 B（`resolveSniffedMedia` / `rustcatch.sniffed_media` / `media_url`）、`popup.js` 5,093 B、`popup.html` 2,448 B、`manifest.json` 1,538 B（`host_permissions`）、`rustcatch.exe` 8,859,648 B（含 `sniffed-`、`media_url`、403 文案、`CapturedFile`）、`rustcatch-nmhost.exe` 1,138,176 B；抖音插件仍在包内。
 - 证据：`evidence/RELEASE-v0.1.11-sniffed-hls/RESULTS.md`。
 - 真机边界：扩展点击「下载」→ 桌面端落盘需用户换 v0.1.11 包、重载 `extension/`（会提示读取所有网站数据权限）、打开小鹅通页面播放视频后在面板点 HLS 条目确认；真实签名 URL 有时效，发布后无法重放。
+
+## 改动一：命令总线 + CLI + 持久化（2026-12-15，v0.2.0）
+
+用户决定：本期只做「改动一」，egui 视觉重排（改动二）验收通过后再开。
+
+- 新增 `mdm-ipc::commands` 单一命令表（15 条总线命令 + 6 条元命令），CLI 解析、`schema --json`、dispatcher 校验、`docs/CLI.md` 同步测试全部从同一表生成。
+- `crates/app/src/core.rs`：`AppCore` 成为任务/设置/日志/请求头的唯一写入者；GUI、CLI、扩展桥接共用。
+- `crates/app/src/store.rs`：原子 JSON（`tasks.json` + `.bak` + `settings.json`），状态变更立即落盘、字节进度 3 秒节流、启动恢复 `Running→Paused`、`HandoffPending→Failed`。
+- `crates/app/src/service.rs`：worker 事件与命名管道跑在后台线程，删除 150ms 轮询，状态变化才 `request_repaint()`；隐藏窗口时零重绘。
+- `crates/app/src/runner.rs`：`WorkerHandle::cancel` 终止 yt-dlp 进程树；`Completed` 事件带成品路径写入 `owned_artifact_paths`。
+- `crates/app/src/recycle.rs`：`delete-files --yes` 优先移入系统回收站（Windows `SHFileOperationW(FOF_ALLOWUNDO)`；Unix freedesktop Trash）；`--dry-run` 返回任务 ID 与路径清单。
+- `crates/app/src/single_instance.rs` + `tray.rs`：单实例锁、第二实例唤出、Windows 最小托盘、`--background` 隐藏窗口、`--headless` 无窗口模式。
+- 删除 `crates/mcp` 假实现（进程内另起 `TaskCoordinator`，无法控制真实桌面端），MCP 冻结待命令总线稳定后以薄代理回归。
+- 文档：`docs/CLI.md`、仓库根 `AGENTS.md` 两行指路；发布 zip 根目录复制 `CLI.md`。
+
+本机验证：`cargo test --workspace` 全绿；新增 headless 进程 E2E（status / add / list / show / settings / cancel / remove / delete-files dry-run+yes / shutdown、重启持久化、回收站）通过；文档同步测试通过；回收站与 worker 取消均有真进程测试。
+
+证据边界：本期先在 v0.2.0 发布包上做真实组件下载与后台隐藏窗口真机验证，随后补 `evidence/RELEASE-v0.2.0-cli-bus/RESULTS.md`。改动二（egui 视觉重排、字体策略）尚未开始。

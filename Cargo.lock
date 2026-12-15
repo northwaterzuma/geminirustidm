@@ -1811,7 +1811,7 @@ dependencies = [
 
 [[package]]
 name = "mdm-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "eframe",
@@ -1830,11 +1830,12 @@ dependencies = [
  "tokio",
  "url",
  "uuid",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
 name = "mdm-engine"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "hex",
@@ -1849,7 +1850,7 @@ dependencies = [
 
 [[package]]
 name = "mdm-ipc"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "hex",
@@ -1864,7 +1865,7 @@ dependencies = [
 
 [[package]]
 name = "mdm-tools"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "hex",
@@ -2716,9 +2717,9 @@ dependencies = [
 
 [[package]]
 name = "rustcatch-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
- "mdm-app",
+ "chrono",
  "mdm-ipc",
  "serde",
  "serde_json",
@@ -2726,7 +2727,7 @@ dependencies = [
 
 [[package]]
 name = "rustcatch-labserver"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hex",
  "mdm-engine",
@@ -2739,7 +2740,7 @@ dependencies = [
 
 [[package]]
 name = "rustcatch-nmhost"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hex",
  "hmac",

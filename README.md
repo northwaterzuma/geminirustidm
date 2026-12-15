@@ -14,6 +14,24 @@
 - `extension/`：Chrome / Edge MV3 正式单扩展（内置两阶段接管、视频浮条与猫抓 API 桥接）。
 - `.github/workflows/ci.yml` & `release.yml`：GitHub Actions 跨平台自动编译、测试与打包流水线。
 
+## 命令行 / AI 接管
+
+`rustcatch-cli` 通过本地命名管道驱动运行中的桌面端，所有 GUI 操作与 CLI 操作共用同一个
+`AppCore`。默认 JSON 输出，`--human` 给人看。AI/调用方只需读 `docs/CLI.md`（机器可读版
+`rustcatch-cli schema --json`）即可指挥下载：
+
+```bash
+rustcatch-cli status
+rustcatch-cli add --url "https://example.com/video.mp4" --no-start
+rustcatch-cli resume task-1
+rustcatch-cli wait task-1 --timeout-secs 600
+rustcatch-cli list --limit 20
+rustcatch-cli delete-files task-1 --dry-run
+```
+
+任务与设置原子落盘（状态变更立即写、字节进度 3 秒节流），`delete-files --yes` 移入系统回收站，
+`scheduler`/`grabber` 等未实现功能不进入 schema 与文档。
+
 ## 在 GitHub 上编译与运行测试
 
 将本源码仓库推送至您的 GitHub 仓库后，GitHub Actions 会自动触发：

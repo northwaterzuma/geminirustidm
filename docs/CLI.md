@@ -96,18 +96,26 @@ rustcatch-cli add \
 客户端轮询到终态。参数 `--timeout-secs <n>`（默认 3600）、`--interval-ms <n>`（默认 300）。
 `Completed` 退出 0，`Failed`/`Cancelled`/超时退出 10。
 
-### `pause <task_id>` / `resume <task_id>` / `cancel <task_id>` / `retry <task_id>`
-- `pause`：终止 yt-dlp 进程树（Windows `taskkill /T /F`），状态 `Paused`，可续下。
-- `resume`：仅 `Paused`/`Queued` 可用，创建新 attempt 并重启 worker（yt-dlp 续传未完成分片）。
-- `cancel`：终止进程，状态 `Cancelled`（终态）。
-- `retry`：仅 `Failed`/`Cancelled` 可用。
-- 状态不符返回错误码 `InvalidState`（退出 5）。
+### `pause <task_id>`
+终止 yt-dlp 进程树（Windows `taskkill /T /F`），状态 `Paused`，可续下。
 
-### `remove <task_id>` / `delete-files <task_id>`
-严格区分：
-- `remove` **只移除任务记录**，绝不碰下载文件；活跃任务需先 `pause`/`cancel`。
-  `--dry-run` 返回将被移除的 `{task_id, display_name, state, will_remove_record, files_touched}`。
-- `delete-files` **只处理该任务记录的成品文件**（`artifact_paths`），优先移入系统回收站：
+### `resume <task_id>`
+仅 `Paused`/`Queued` 可用，创建新 attempt 并重启 worker（yt-dlp 续传未完成分片）。
+
+### `cancel <task_id>`
+终止进程，状态 `Cancelled`（终态）。
+
+### `retry <task_id>`
+仅 `Failed`/`Cancelled` 可用。
+
+以上命令状态不符时返回错误码 `InvalidState`（退出 5）。
+
+### `remove <task_id>`
+**只移除任务记录**，绝不碰下载文件；活跃任务需先 `pause`/`cancel`。
+`--dry-run` 返回将被移除的 `{task_id, display_name, state, will_remove_record, files_touched}`。
+
+### `delete-files <task_id>`
+**只处理该任务记录的成品文件**（`artifact_paths`），与 `remove` 严格区分，优先移入系统回收站：
   Windows `SHFileOperationW(FOF_ALLOWUNDO)`，Unix freedesktop Trash。
   - `--dry-run`：必须返回受影响对象清单：`{task_id, action, files:[{path, exists, size}], record_removed}`。
   - `--yes`：显式确认才执行；没有它返回 `InvalidRequest`（退出 2）。
