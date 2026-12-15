@@ -2,6 +2,9 @@
 
 本文件适用于本开发资料及据此建立的 RustCatch 工程。已有仓库 AGENTS.md 先读取并合并，不无条件覆盖。具体需求和接口以 RUST_DOWNLOAD_MANAGER_SPEC.md 为主；实际用户指令、系统权限优先。
 
+面向用户/调用方的 CLI 契约见 `docs/CLI.md`（机器可读版：`rustcatch-cli schema --json`）。
+新增或修改命令时必须同步更新 `docs/CLI.md`，文档同步测试会校验命令与参数覆盖。
+
 ## 必须交付的产品
 
 - Rust 桌面下载管理器，IDM 的经典布局、操作和功能逐项对齐；YouTube 是首发必选。
