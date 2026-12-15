@@ -4,6 +4,7 @@
 
 use mdm_ipc::{ErrorCode, RUSTCATCH_EXTENSION_ID};
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
 use std::process::Command;
 
 pub const NATIVE_HOST_NAME: &str = "com.rustcatch.bridge";
@@ -99,7 +100,10 @@ pub fn install_native_host(host_exe: &Path, manifest_path: &Path) -> Result<serd
         .map_err(|err| format!("写入清单失败 {}: {}", manifest_path.display(), err))?;
 
     let manifest_str = manifest_path.to_string_lossy().to_string();
-    let mut registered_keys = Vec::new();
+    #[cfg(windows)]
+    let mut registered_keys: Vec<String> = Vec::new();
+    #[cfg(not(windows))]
+    let registered_keys: Vec<String> = Vec::new();
     #[cfg(windows)]
     {
         for key in registry_keys() {
@@ -128,7 +132,10 @@ pub fn install_native_host(host_exe: &Path, manifest_path: &Path) -> Result<serd
 
 /// Removes registry entries written by `install_native_host` and deletes the manifest.
 pub fn uninstall_native_host(manifest_path: &Path) -> Result<serde_json::Value, String> {
-    let mut removed_keys = Vec::new();
+    #[cfg(windows)]
+    let mut removed_keys: Vec<String> = Vec::new();
+    #[cfg(not(windows))]
+    let removed_keys: Vec<String> = Vec::new();
     #[cfg(windows)]
     {
         for key in registry_keys() {

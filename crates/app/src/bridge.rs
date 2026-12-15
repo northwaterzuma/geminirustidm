@@ -72,25 +72,37 @@ pub fn start_bridge_server_at(endpoint: &str, token_path: &Path) -> Result<Bridg
     write_token_file(token_path, &token)?;
 
     let (job_tx, job_rx) = channel::<BridgeJob>();
+    let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<(), String>>(1);
     let endpoint_owned = endpoint.to_string();
     let token_owned = token.clone();
     std::thread::Builder::new()
         .name("rustcatch-bridge".to_string())
         .spawn(move || {
-            let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+            let rt = match tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
-            else {
-                return;
+            {
+                Ok(rt) => rt,
+                Err(err) => {
+                    let _ = ready_tx.send(Err(format!("创建桥接运行时失败: {}", err)));
+                    return;
+                }
             };
             rt.block_on(async move {
                 #[cfg(windows)]
-                serve_named_pipe(&endpoint_owned, token_owned, job_tx).await;
+                serve_named_pipe(&endpoint_owned, token_owned, job_tx, ready_tx).await;
                 #[cfg(unix)]
-                serve_unix_socket(&endpoint_owned, token_owned, job_tx).await;
+                serve_unix_socket(&endpoint_owned, token_owned, job_tx, ready_tx).await;
             });
         })
         .map_err(|err| format!("启动桥接线程失败: {}", err))?;
+
+    // Wait until the pipe/socket actually exists so callers (nmhost) can connect immediately.
+    match ready_rx.recv_timeout(Duration::from_secs(3)) {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => return Err(err),
+        Err(_) => return Err(format!("本地桥接端点未在超时内就绪: {}", endpoint)),
+    }
 
     Ok(BridgeRuntime {
         jobs: job_rx,
@@ -100,12 +112,21 @@ pub fn start_bridge_server_at(endpoint: &str, token_path: &Path) -> Result<Bridg
 }
 
 #[cfg(windows)]
-async fn serve_named_pipe(endpoint: &str, token: String, job_tx: Sender<BridgeJob>) {
+async fn serve_named_pipe(
+    endpoint: &str,
+    token: String,
+    job_tx: Sender<BridgeJob>,
+    ready: std::sync::mpsc::SyncSender<Result<(), String>>,
+) {
     use tokio::net::windows::named_pipe::ServerOptions;
     let mut server = match ServerOptions::new().first_pipe_instance(true).create(endpoint) {
         Ok(server) => server,
-        Err(_) => return,
+        Err(err) => {
+            let _ = ready.send(Err(format!("创建命名管道失败 {}: {}", endpoint, err)));
+            return;
+        }
     };
+    let _ = ready.send(Ok(()));
     loop {
         if server.connect().await.is_err() {
             break;
@@ -124,7 +145,12 @@ async fn serve_named_pipe(endpoint: &str, token: String, job_tx: Sender<BridgeJo
 }
 
 #[cfg(unix)]
-async fn serve_unix_socket(endpoint: &str, token: String, job_tx: Sender<BridgeJob>) {
+async fn serve_unix_socket(
+    endpoint: &str,
+    token: String,
+    job_tx: Sender<BridgeJob>,
+    ready: std::sync::mpsc::SyncSender<Result<(), String>>,
+) {
     use std::os::unix::fs::PermissionsExt;
     let _ = std::fs::remove_file(endpoint);
     if let Some(parent) = Path::new(endpoint).parent() {
@@ -132,9 +158,13 @@ async fn serve_unix_socket(endpoint: &str, token: String, job_tx: Sender<BridgeJ
     }
     let listener = match tokio::net::UnixListener::bind(endpoint) {
         Ok(listener) => listener,
-        Err(_) => return,
+        Err(err) => {
+            let _ = ready.send(Err(format!("创建本地套接字失败 {}: {}", endpoint, err)));
+            return;
+        }
     };
     let _ = std::fs::set_permissions(endpoint, std::fs::Permissions::from_mode(0o600));
+    let _ = ready.send(Ok(()));
     loop {
         match listener.accept().await {
             Ok((stream, _)) => {

@@ -41,19 +41,31 @@ fn unavailable(message: impl Into<String>) -> ErrorDetail {
 }
 
 fn open_stream(endpoint: &str) -> std::io::Result<Box<dyn ReadWrite>> {
-    #[cfg(windows)]
-    {
-        let file = std::fs::OpenOptions::new()
+    // The desktop app recreates the next pipe/socket instance right after accepting a
+    // connection, so retry briefly on transient not-found/busy errors.
+    let mut last_err = None;
+    for attempt in 0..25 {
+        #[cfg(windows)]
+        let opened: std::io::Result<Box<dyn ReadWrite>> = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
-            .open(endpoint)?;
-        Ok(Box::new(file))
+            .open(endpoint)
+            .map(|file| Box::new(file) as Box<dyn ReadWrite>);
+        #[cfg(unix)]
+        let opened: std::io::Result<Box<dyn ReadWrite>> =
+            std::os::unix::net::UnixStream::connect(endpoint)
+                .map(|stream| Box::new(stream) as Box<dyn ReadWrite>);
+        match opened {
+            Ok(stream) => return Ok(stream),
+            Err(err) => {
+                last_err = Some(err);
+                if attempt < 24 {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            }
+        }
     }
-    #[cfg(unix)]
-    {
-        let stream = std::os::unix::net::UnixStream::connect(endpoint)?;
-        Ok(Box::new(stream))
-    }
+    Err(last_err.unwrap_or_else(|| std::io::Error::other("bridge endpoint unavailable")))
 }
 
 trait ReadWrite: Read + Write {}
