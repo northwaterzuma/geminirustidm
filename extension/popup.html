@@ -5,7 +5,8 @@
   <title>RustCatch 捕获与下载面板</title>
   <style>
     body { font-family: sans-serif; width: 360px; margin: 12px; background: #f8fafc; color: #0f172a; }
-    h1 { font-size: 14px; margin: 0 0 8px; color: #1d4ed8; }
+    h1 { font-size: 14px; margin: 0 0 8px; color: #1d4ed8; display: flex; align-items: center; gap: 6px; }
+    h1 img { width: 20px; height: 20px; border-radius: 4px; }
     .status { font-size: 12px; padding: 6px 8px; background: #e0f2fe; border-radius: 4px; margin-bottom: 8px; line-height: 1.6; white-space: pre-line; }
     .status.bad { background: #fee2e2; }
     .status.good { background: #dcfce7; }
@@ -14,7 +15,7 @@
   </style>
 </head>
 <body>
-  <h1>RustCatch 媒体与下载桥接</h1>
+  <h1><img src="icon-32.png" alt="" />RustCatch 媒体与下载桥接</h1>
   <div class="status" id="bridge-status">正在检查 Native Host…</div>
   <button id="refresh">刷新 / 重连</button>
   <div class="hint" id="last-outcome"></div>

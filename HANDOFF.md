@@ -311,3 +311,14 @@ build --release 均完成。证据：GitHub Actions run 页面。上一个稳定
 - Release run **49538161186**（tag `v0.1.8`）success；资产 `rustcatch-win64-portable-unsigned-test.zip` 212,021,867 B，SHA-256 `6d0fc3079f7db73910a461d09372dbdf3dc24ad1eb241b40602ffb49ccf913d7`；已下载核对 zip 内 `components/yt-dlp/plugins/rustcatch/yt_dlp_plugins/extractor/rustcatch_douyin.py`（3,943 B，含 `class DouyinIE` 与 salt），并从该 zip 解出 yt-dlp 组件实测 `--simulate --print` → `1920x1080 | mp4`。
 - 证据：`evidence/RELEASE-v0.1.8-douyin-signature/RESULTS.md`。
 - 真机边界：v0.1.8 桌面端 GUI 实际点击下载需用户换新包确认；插件依赖内置 `DouyinIE` 私有方法与抖音当前签名算法，上游合并 PR #17826 或抖音改签名后需更新。
+
+## 应用图标接入（2026-12-15）
+
+用户提供 `video_downloader_icons.zip`（透明底圆角矩形图标，分扩展/桌面两套），本轮接入：
+
+- **扩展**：`extension/icon-{16,32,48,128}.png`；`extension/manifest.json` 增加 `icons` 与 `action.default_icon` 四个尺寸；`extension/popup.html` 标题前显示 `icon-32.png`。扩展 ID 不变（`key` 未改）。
+- **桌面端**：
+  - `assets/icons/{icon-64,icon-256,icon-512,icon-1024}.png`、`app.ico`（7 档：16/24/32/48/64/128/256，PNG 压缩条目）、`app.icns`（1,526,060 B，供将来 macOS 打包）。
+  - `crates/app/build.rs`（新增）：Windows 下生成含 `1 ICON "<绝对路径>\\app.ico"` 的 .rc 并用 `embed-resource = "3"`（仅 `cfg(windows)` build-dependency）嵌入 exe；非 Windows 平台跳过。本机 windows-gnu 需要 `~/.mingw64/bin` 在 PATH（windres）；CI windows-latest（MSVC）走 rc.exe。
+  - `crates/app/src/main.rs`：`include_bytes!("../../../assets/icons/icon-256.png")` 经 `image`（png-only，已在 Cargo.lock）解码为 `egui::IconData`，`ViewportBuilder::with_icon` 设置窗口/任务栏图标。
+- **验证**：本机 `cargo build -p mdm-app` 通过；解析 `rustcatch.exe` PE `.rsrc` 段确认资源类型 `[3, 14]`（RT_ICON / RT_GROUP_ICON），含 7 个 PNG 图标条目；`cargo test --workspace` 全部通过。

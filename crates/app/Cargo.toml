@@ -25,3 +25,7 @@ chrono.workspace = true
 uuid.workspace = true
 egui.workspace = true
 eframe.workspace = true
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"
