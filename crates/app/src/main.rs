@@ -53,6 +53,22 @@ fn run_headless(state_dir: PathBuf) {
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let state_dir = state_dir_from_args(&args);
+    let _instance_lock = match mdm_app::single_instance::acquire(&state_dir) {
+        Ok(lock) => lock,
+        Err(err) => {
+            // Second launch: ask the running instance to show its window and exit.
+            match mdm_app::single_instance::request_existing_instance_show() {
+                Ok(response) if response.error.is_none() => {
+                    println!("RustCatch 已在运行，已唤出主窗口");
+                }
+                Ok(response) => {
+                    eprintln!("RustCatch 已在运行，唤出失败: {:?}", response.error);
+                }
+                Err(show_err) => eprintln!("RustCatch 已在运行（{}），唤出失败: {}", err, show_err),
+            }
+            return Ok(());
+        }
+    };
     if args.iter().any(|arg| arg == "--headless") {
         run_headless(state_dir);
         return Ok(());
@@ -81,8 +97,22 @@ fn main() -> eframe::Result<()> {
                 // returns before painting any panel while hidden.
                 ctx.request_repaint();
             });
-            let service = Arc::new(AppService::start(state_dir.clone(), wake, Arc::clone(&visible)));
+            let service = Arc::new(AppService::start(state_dir.clone(), Arc::clone(&wake), Arc::clone(&visible)));
             let core = Arc::clone(&service.core);
+            #[cfg(windows)]
+            {
+                let tray_service = Arc::clone(&service);
+                let tray_wake = Arc::clone(&wake);
+                let _ = mdm_app::tray::spawn(Box::new(move |event| {
+                    match event {
+                        mdm_app::tray::TrayEvent::Show => {
+                            mdm_app::core::lock_core(&tray_service.core).show_requested = true;
+                        }
+                        mdm_app::tray::TrayEvent::Quit => tray_service.request_shutdown(),
+                    }
+                    tray_wake();
+                }));
+            }
             Ok(Box::new(RustCatchDesktopApp::new(core, service, visible)))
         }),
     )

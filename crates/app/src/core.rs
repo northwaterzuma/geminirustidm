@@ -800,7 +800,7 @@ impl AppCore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mdm_ipc::BrowserBridgeResponse;
+    use mdm_ipc::{BrowserBridgeResponse, ResponseStatus};
 
     fn temp_dir(tag: &str) -> std::path::PathBuf {
         std::env::temp_dir().join(format!("rustcatch-core-{}-{}", tag, Uuid::new_v4()))

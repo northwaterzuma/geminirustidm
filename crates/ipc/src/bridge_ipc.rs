@@ -25,6 +25,12 @@ pub struct BridgeEnvelope {
 
 /// Per-user directory holding the bridge token / unix socket.
 pub fn bridge_state_dir() -> PathBuf {
+    // Test/advanced override: isolates token and unix socket per instance.
+    if let Some(dir) = std::env::var_os("RUSTCATCH_BRIDGE_DIR") {
+        if !dir.is_empty() {
+            return PathBuf::from(dir);
+        }
+    }
     #[cfg(windows)]
     {
         if let Ok(local) = std::env::var("LOCALAPPDATA") {
@@ -62,6 +68,11 @@ pub fn bridge_token_path() -> PathBuf {
 
 /// Named pipe on Windows, unix domain socket elsewhere.
 pub fn bridge_endpoint() -> String {
+    if let Ok(endpoint) = std::env::var("RUSTCATCH_BRIDGE_ENDPOINT") {
+        if !endpoint.trim().is_empty() {
+            return endpoint;
+        }
+    }
     #[cfg(windows)]
     {
         BRIDGE_PIPE_NAME.to_string()

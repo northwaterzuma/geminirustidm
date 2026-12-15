@@ -11,6 +11,8 @@ pub mod queue;
 pub mod runner;
 pub mod scheduler;
 pub mod service;
+pub mod single_instance;
+pub mod tray;
 pub mod store;
 pub mod sync;
 pub mod task_coordinator;
