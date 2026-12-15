@@ -24,6 +24,7 @@ url.workspace = true
 chrono.workspace = true
 uuid.workspace = true
 egui.workspace = true
+egui_extras.workspace = true
 eframe.workspace = true
 image = { version = "0.25", default-features = false, features = ["png"] }
 

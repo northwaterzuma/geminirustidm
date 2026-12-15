@@ -3,6 +3,7 @@
 
 use crate::core::{AddTaskRequest, AppCore, ui_caller};
 use crate::service::AppService;
+use crate::widgets::ToastQueue;
 use mdm_ipc::{ControlOp, TaskSnapshot, TaskState};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -111,6 +112,9 @@ pub struct RustCatchDesktopApp {
     pub visible: Arc<AtomicBool>,
     /// `--background`: hide again after eframe's first-frame reveal.
     pub pending_hide: bool,
+    pub dark_mode: bool,
+    pub last_applied_dark: Option<bool>,
+    pub toasts: ToastQueue,
     // UI-only state:
     pub selected_category: String,
     pub selected_task_ids: Vec<String>,
@@ -141,6 +145,9 @@ impl RustCatchDesktopApp {
             service: Some(service),
             visible,
             pending_hide: false,
+            dark_mode: false,
+            last_applied_dark: None,
+            toasts: ToastQueue::default(),
             selected_category: "所有下载 (All Downloads)".to_string(),
             selected_task_ids: Vec::new(),
             add_url_input: String::new(),
@@ -491,6 +498,9 @@ impl Default for RustCatchDesktopApp {
             service: None,
             visible: Arc::new(AtomicBool::new(true)),
             pending_hide: false,
+            dark_mode: false,
+            last_applied_dark: None,
+            toasts: ToastQueue::default(),
             selected_category: "所有下载 (All Downloads)".to_string(),
             selected_task_ids: Vec::new(),
             add_url_input: String::new(),

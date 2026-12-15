@@ -8,7 +8,7 @@ use rustcatch_nmhost::{LocalDesktopBridge, NativeHostSession};
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const ORIGIN: &str = "chrome-extension://rustcatch-test";
 
@@ -114,7 +114,7 @@ fn handoff_is_forwarded_to_desktop_coordinator_and_committed() {
         handler_count.fetch_add(1, Ordering::SeqCst);
         outcome.response
     });
-    let runtime = start_bridge_server_at(&endpoint, &token_path, handler).expect("bridge server starts");
+    let _runtime = start_bridge_server_at(&endpoint, &token_path, handler).expect("bridge server starts");
 
     let mut session = NativeHostSession::new(vec![ORIGIN.to_string()], ORIGIN.to_string())
         .with_desktop_bridge(Box::new(LocalDesktopBridge {

@@ -181,7 +181,6 @@ mod tests {
     use super::*;
     use crate::core::LogLevel;
     use mdm_ipc::{ControlOp, TaskState};
-    use crate::runner::WorkerEvent;
 
     #[test]
     fn progress_flush_is_throttled_and_state_changes_are_immediate() {

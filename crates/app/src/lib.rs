@@ -18,8 +18,9 @@ pub mod store;
 pub mod sync;
 pub mod task_coordinator;
 pub mod ui;
+pub mod ui_theme;
+pub mod widgets;
 
-pub use app::*;
 pub use batch::*;
 pub use bridge::*;
 pub use capture::*;
