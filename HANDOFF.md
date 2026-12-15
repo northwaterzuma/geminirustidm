@@ -425,3 +425,11 @@ build --release 均完成。证据：GitHub Actions run 页面。上一个稳定
 本机验证：`cargo test --workspace` 全绿；新增 headless 进程 E2E（status / add / list / show / settings / cancel / remove / delete-files dry-run+yes / shutdown、重启持久化、回收站）通过；文档同步测试通过；回收站与 worker 取消均有真进程测试。
 
 证据边界：本期先在 v0.2.0 发布包上做真实组件下载与后台隐藏窗口真机验证，随后补 `evidence/RELEASE-v0.2.0-cli-bus/RESULTS.md`。改动二（egui 视觉重排、字体策略）尚未开始。
+
+### v0.2.0 / v0.2.1 发布与验证（2026-12-15）
+
+- 提交序列：`f86e915`（砍 MCP）、`e0a637d`（存储）、`2687827`（worker 取消/成品路径）、`4e7ce23`（后台核心服务）、`bfc2904`（单实例/托盘/后台）、`ca67042`（命令总线）、`4248198`（CLI）、`e4bf3c1`（docs/CLI.md）、`2a632c5`（E2E）、`d128115`（v0.2.0）、`4072c90`（进度节流修复）、`d3145c7`（后台窗口显隐修复）、`62cacd7`（wait 终态修复）。
+- v0.2.0：CI run `49666179321` 首次 macOS 被 runner 取消、重跑 4/4 绿；Release run `49671591912` 成功，zip 210,375,494 B，SHA-256 `824d3028fc61a5fe8a3dd3664a95ad329b435f33b44870424d5825204cff6f95e`。真机验证发现两个缺陷：`wait` 只看顶层 `task_state` 导致误超时；`--background` 会被 eframe 首帧复显。
+- v0.2.1：CI run `49672551174` 4/4 绿；Release run `49672575924` 成功，zip 210,372,817 B，SHA-256 `3a29985857bfc2525f45277d730d26a0c2a813d0dd9918cad39c2c179d97c95e`。发布包实测 `add → wait` 4 秒退出 0；后台窗口隐藏/第二实例唤出均通过 Win32 窗口枚举核对。
+- 证据：`evidence/RELEASE-v0.2.1-cli-bus/RESULTS.md`。
+- 下一步：改动二（egui 视觉重排 + Windows 系统微软雅黑字体，控制 exe 体积）待用户确认后启动。
