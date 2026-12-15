@@ -6,6 +6,8 @@ const OUTCOME_TEXT = {
   aborted_and_resumed_browser: "取消失败，已恢复浏览器下载",
   commit_rejected: "提交被拒绝，已恢复浏览器下载",
   commit_unconfirmed: "提交结果未确认",
+  floating_enqueued: "已从网页悬浮按钮发送到 RustCatch 下载",
+  floating_failed: "网页悬浮按钮发送失败",
   idle: "暂无接管记录",
 };
 

@@ -229,6 +229,26 @@ fn test_weibo_visitor_redirect_recovers_real_media_url() {
 }
 
 #[test]
+fn test_weibo_visitor_redirect_recovers_target_with_extra_query_params() {
+    // Real yt-dlp output for http://t.cn/AXQ4gSgp: the gate URL has more params after `url=`.
+    let line = "[redirect] Following redirect to https://passport.weibo.com/visitor/visitor?entry=krvideo&a=enter&url=https%3A%2F%2Fweibo.com%2Ftv%2Fshow%2F1034%3A5376390116081672%3Ffrom%3Dold_pc_videoshow&domain=.weibo.com&sudaref=&ua=php-sso_sdk_client-0.6.36&_rand=1797340460.986";
+    assert_eq!(
+        extract_weibo_visitor_target(line),
+        Some("https://weibo.com/tv/show/1034:5376390116081672?from=old_pc_videoshow".into())
+    );
+}
+
+#[test]
+fn test_weibo_unsupported_url_error_line_recovers_target() {
+    // Non-verbose yt-dlp prints the gate only in the stderr ERROR line.
+    let line = "ERROR: Unsupported URL: https://passport.weibo.com/visitor/visitor?entry=krvideo&a=enter&url=https%3A%2F%2Fweibo.com%2Ftv%2Fshow%2F1034%3A5376390116081672%3Ffrom%3Dold_pc_videoshow&domain=.weibo.com&sudaref=&ua=php-sso_sdk_client-0.6.36&_rand=1797340460.986";
+    assert_eq!(
+        extract_weibo_visitor_target(line),
+        Some("https://weibo.com/tv/show/1034:5376390116081672?from=old_pc_videoshow".into())
+    );
+}
+
+#[test]
 fn test_non_visitor_redirects_are_ignored() {
     assert_eq!(
         extract_weibo_visitor_target("[redirect] Following redirect to https://example.com/video"),

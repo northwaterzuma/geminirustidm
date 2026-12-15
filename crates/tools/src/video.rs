@@ -44,16 +44,23 @@ pub fn is_ephemeral_playback_chunk(url: &str) -> bool {
     url.contains("googlevideo.com/videoplayback") && (url.contains("&range=") || url.contains("?range=") || url.contains("&rn="))
 }
 
-/// Recovers a clean media page URL from a yt-dlp "Following redirect to" line
-/// that landed on a Weibo visitor/passport gate. The gate URL carries the real
-/// target in its `url=` query parameter, which yt-dlp's generic extractor cannot
-/// handle but the dedicated WeiboVideo extractor can.
+/// Recovers a clean media page URL from a yt-dlp output line that mentions a
+/// Weibo visitor/passport gate. The gate URL carries the real target in its
+/// `url=` query parameter, which yt-dlp's generic extractor cannot handle but
+/// the dedicated WeiboVideo extractor can.
+///
+/// Recognizes both the debug line `[redirect] Following redirect to <gate>`
+/// and the failure line `ERROR: Unsupported URL: <gate>` (the latter is what
+/// yt-dlp prints without `--verbose`, and it lands on stderr).
 ///
 /// Never follows network redirects itself: it only parses text yt-dlp already saw.
 pub fn extract_weibo_visitor_target(line: &str) -> Option<String> {
     const MARKER: &str = "Following redirect to ";
-    let redirected = line.split_once(MARKER)?.1.trim();
-    let parsed = url::Url::parse(redirected).ok()?;
+    let candidate = match line.split_once(MARKER) {
+        Some((_, rest)) => rest.trim(),
+        None => extract_gate_url_from_line(line)?,
+    };
+    let parsed = url::Url::parse(candidate).ok()?;
     let host = parsed.host_str()?.to_ascii_lowercase();
     let is_gate = host == "passport.weibo.com"
         || host == "weibo.com" && parsed.path().starts_with("/visitor/");
@@ -71,6 +78,26 @@ pub fn extract_weibo_visitor_target(line: &str) -> Option<String> {
         return None;
     }
     Some(target)
+}
+
+/// Finds a Weibo visitor-gate URL embedded anywhere in a log line.
+fn extract_gate_url_from_line(line: &str) -> Option<&str> {
+    const PREFIXES: [&str; 4] = [
+        "https://passport.weibo.com/visitor/",
+        "http://passport.weibo.com/visitor/",
+        "https://weibo.com/visitor/",
+        "http://weibo.com/visitor/",
+    ];
+    for prefix in PREFIXES {
+        if let Some(start) = line.find(prefix) {
+            let rest = &line[start..];
+            let end = rest
+                .find(|c: char| c.is_whitespace())
+                .unwrap_or(rest.len());
+            return Some(&rest[..end]);
+        }
+    }
+    None
 }
 
 /// Normalizes YouTube Watch and Shorts URLs into `(extractor, platform_media_id)`.

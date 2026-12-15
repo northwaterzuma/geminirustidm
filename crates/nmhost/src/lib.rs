@@ -137,10 +137,11 @@ impl NativeHostSession {
 
         // Browser handoffs must be executed by the desktop app: forward them over
         // the local bridge so the authoritative coordinator owns the task and
-        // starts the download worker.
+        // starts the download worker. `media.enqueue` is the floating-button
+        // page download request (page URL -> desktop worker).
         if matches!(
             req.op.as_str(),
-            "handoff.prepare" | "handoff.commit" | "handoff.abort" | "handoff.status"
+            "handoff.prepare" | "handoff.commit" | "handoff.abort" | "handoff.status" | "media.enqueue"
         ) {
             if let Some(bridge) = self.desktop_bridge.as_mut() {
                 return match bridge.forward(&authed_instance_id, &authed_profile_id, &req) {

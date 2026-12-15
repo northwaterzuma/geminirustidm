@@ -67,6 +67,28 @@ export function fileNameHintForDownload(downloadItem) {
   return "download.bin";
 }
 
+/** Builds a Windows-safe media file name hint from the page title (falls back to the URL). */
+export function fileNameHintForPage(pageUrl, title) {
+  const clean = (value) =>
+    String(value || "")
+      .replace(/[\u0000-\u001f<>:"/\\|?*]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  let stem = clean(title).slice(0, 80).trim();
+  if (!stem) {
+    try {
+      const segment = decodeURIComponent(new URL(pageUrl).pathname.split("/").filter(Boolean).pop() || "");
+      stem = clean(segment).slice(0, 60).trim();
+    } catch (_) {
+      // fall through
+    }
+  }
+  if (!stem) stem = "rustcatch-video";
+  // Only keep real media extensions; titles like "3.15晚会" must not be treated as having one.
+  if (!/\.(mp4|mkv|webm|mov|m4v|flv|ts|mp3|m4a|aac|flac|opus|wav)$/i.test(stem)) stem += ".mp4";
+  return stem;
+}
+
 export async function queryCatCatchBridgeIfConfigured(catCatchExtensionId, tabId) {
   if (!catCatchExtensionId) return [];
   return new Promise((resolve) => {
@@ -418,12 +440,47 @@ async function recordOutcome(result) {
   } catch (_) {
     // ignore storage failures
   }
-  if (result.outcome === "committed_to_desktop") {
+  if (result.outcome === "committed_to_desktop" || result.outcome === "floating_enqueued") {
     await setBadge("→", "#16a34a");
-  } else if (result.outcome === "bridge_unavailable_keep_browser") {
+  } else if (result.outcome === "bridge_unavailable_keep_browser" || result.outcome === "floating_failed") {
     await setBadge("!", "#dc2626");
   } else {
     await setBadge("", "#00000000");
+  }
+}
+
+/** Floating-button flow: enqueue the current page URL directly in the desktop app. */
+export async function enqueueFloatingDownload(pageUrl, title) {
+  if (!/^https?:\/\//i.test(String(pageUrl || ""))) {
+    return { ok: false, error: "仅支持 http/https 页面" };
+  }
+  const bridgeClient = getClient();
+  try {
+    await bridgeClient.connect();
+    const response = await bridgeClient.send({
+      version: 1,
+      request_id: bridgeClient.nextRequestId("float"),
+      idempotency_key: `floating:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`,
+      op: "media.enqueue",
+      payload: {
+        page_url: pageUrl,
+        file_name_hint: fileNameHintForPage(pageUrl, title),
+        media_intent: null,
+      },
+    });
+    if (response && response.status === "accepted" && response.task_id) {
+      await recordOutcome({ outcome: "floating_enqueued", taskId: response.task_id });
+      return { ok: true, taskId: response.task_id };
+    }
+    const error = response?.error
+      ? `${response.error.code}: ${response.error.message}`
+      : "桌面端未接受任务";
+    await recordOutcome({ outcome: "floating_failed", error });
+    return { ok: false, error };
+  } catch (err) {
+    const error = String(err?.message || err);
+    await recordOutcome({ outcome: "floating_failed", error });
+    return { ok: false, error };
   }
 }
 
@@ -508,6 +565,12 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     buildStatus()
       .then(sendResponse)
       .catch((err) => sendResponse({ error: String(err?.message || err) }));
+    return true;
+  }
+  if (message?.type === "rustcatch.floating_download") {
+    enqueueFloatingDownload(message.pageUrl, message.title)
+      .then(sendResponse)
+      .catch((err) => sendResponse({ ok: false, error: String(err?.message || err) }));
     return true;
   }
   return false;

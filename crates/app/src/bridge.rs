@@ -421,6 +421,65 @@ pub fn process_bridge_envelope(
                 start_task_id: None,
             }
         }
+        "media.enqueue" => {
+            // Floating-button / page-level download request: create a page_url task
+            // directly and let the UI thread resume + start the worker.
+            let page_url = req.payload["page_url"]
+                .as_str()
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            if page_url.starts_with('-')
+                || !(page_url.starts_with("https://") || page_url.starts_with("http://"))
+            {
+                return error_outcome(
+                    &req.request_id,
+                    ErrorCode::InvalidRequest,
+                    "media.enqueue requires an http(s) page_url",
+                );
+            }
+            let file_name_hint = req.payload["file_name_hint"]
+                .as_str()
+                .map(str::trim)
+                .filter(|hint| !hint.is_empty())
+                .unwrap_or("rustcatch-video.mp4")
+                .to_string();
+            let source = SourceSpec::PageUrl {
+                url: page_url.clone(),
+                page_url: Some(page_url),
+                platform_media_id: None,
+            };
+            let output = OutputPolicy {
+                directory_policy: DirectoryPolicy::CategoryDefault,
+                file_name_hint,
+                directory_ref: None,
+                queue_id: Some("main".to_string()),
+                collision: CollisionPolicy::Rename,
+            };
+            let media_intent: Option<MediaIntent> =
+                serde_json::from_value(req.payload["media_intent"].clone()).ok();
+            let response = coordinator.add_task(
+                &caller,
+                &req.request_id,
+                &req.idempotency_key,
+                &source,
+                output,
+                None,
+                "system-default".to_string(),
+                media_intent,
+            );
+            let start_task_id = if response.error.is_none()
+                && matches!(response.status, ResponseStatus::Accepted | ResponseStatus::Ok)
+            {
+                response.task_id.clone()
+            } else {
+                None
+            };
+            BridgeOutcome {
+                response,
+                start_task_id,
+            }
+        }
         "handoff.status" => {
             let response =
                 coordinator.query_handoff_status(&caller, &req.request_id, &req.idempotency_key);
@@ -522,6 +581,52 @@ mod tests {
         assert_eq!(task.state, TaskState::Queued);
         assert_eq!(task.worker_source_url, "https://files.example.invalid/report.zip");
         assert_eq!(task.output.file_name_hint, "report.zip");
+    }
+
+    #[test]
+    fn bridge_media_enqueue_creates_page_url_task_and_returns_start_id() {
+        let mut coordinator = TaskCoordinator::new();
+        let enqueue = process_bridge_envelope(
+            &mut coordinator,
+            "tester",
+            &envelope(
+                "inst-9",
+                "media.enqueue",
+                "e1",
+                "floating:1",
+                json!({
+                    "page_url": "https://weibo.com/tv/show/1034:5376390116081672?from=old_pc_videoshow",
+                    "file_name_hint": "张雪谈消费税改革.mp4",
+                    "media_intent": null
+                }),
+            ),
+            1_800_000_000_000,
+        );
+        assert_eq!(
+            enqueue.response.status,
+            ResponseStatus::Accepted,
+            "enqueue={:?}",
+            enqueue.response.error
+        );
+        let task_id = enqueue.response.task_id.clone().expect("task id");
+        assert_eq!(enqueue.start_task_id.as_deref(), Some(task_id.as_str()));
+        let task = coordinator.tasks.get(&task_id).unwrap();
+        assert_eq!(task.state, TaskState::Queued);
+        assert_eq!(
+            task.worker_source_url,
+            "https://weibo.com/tv/show/1034:5376390116081672?from=old_pc_videoshow"
+        );
+        assert_eq!(task.output.file_name_hint, "张雪谈消费税改革.mp4");
+
+        // Non-http(s) targets are rejected before any task is created.
+        let bad = process_bridge_envelope(
+            &mut coordinator,
+            "tester",
+            &envelope("inst-9", "media.enqueue", "e2", "floating:2", json!({"page_url": "file:///etc/passwd"})),
+            1_800_000_000_000,
+        );
+        assert_eq!(bad.response.error.unwrap().code, ErrorCode::InvalidRequest);
+        assert!(bad.start_task_id.is_none());
     }
 
     #[test]

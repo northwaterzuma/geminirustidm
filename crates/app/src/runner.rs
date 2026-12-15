@@ -138,10 +138,14 @@ fn resolve_output_dir(requested: Option<&str>, root: &Path) -> PathBuf {
 }
 
 fn output_template(request: &StartRequest, out_dir: &Path) -> String {
-    out_dir
-        .join(output_stem(&request.file_name_hint))
-        .to_string_lossy()
-        .to_string()
+    // Keep `%(ext)s` so yt-dlp writes the real container extension (e.g. `.mp4`)
+    // instead of an extensionless file that Windows cannot open by double-click.
+    format!(
+        "{}.%(ext)s",
+        out_dir
+            .join(output_stem(&request.file_name_hint))
+            .to_string_lossy()
+    )
 }
 
 /// yt-dlp fragment files look like `<stem>.f399.mp4`; the merged file keeps only `<stem>.<ext>`.
@@ -432,8 +436,12 @@ fn handle_request(request: StartRequest, event_tx: &Sender<WorkerEvent>) {
     let (success, stderr_text) = match run_once(&current_url, event_tx, &request) {
         Ok((true, stderr, _)) => (true, stderr),
         Ok((false, stderr, stdout_lines)) => {
+            // The gate URL can appear on stdout (`[redirect] Following redirect to ...`)
+            // or only on stderr (`ERROR: Unsupported URL: https://passport.weibo.com/...`).
             let recovered = stdout_lines
                 .iter()
+                .map(String::as_str)
+                .chain(stderr.lines())
                 .find_map(|line| extract_weibo_visitor_target(line));
             if let Some(real_url) = recovered.filter(|url| url != &current_url) {
                 log(
@@ -559,7 +567,10 @@ mod tests {
         };
         assert_eq!(
             output_template(&request, &resolved),
-            root.join("Downloads").join("youtube_x").to_string_lossy()
+            format!(
+                "{}.%(ext)s",
+                root.join("Downloads").join("youtube_x").to_string_lossy()
+            )
         );
     }
 

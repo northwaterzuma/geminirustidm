@@ -399,7 +399,7 @@ impl RustCatchDesktopApp {
         self.selected_task_ids = vec![task_id.to_string()];
         self.last_task_id = Some(task_id.to_string());
         self.start_task_worker(task_id);
-        self.status_message = format!("浏览器接管任务已开始下载: {}", task_id);
+        self.status_message = format!("浏览器任务已开始下载: {}", task_id);
     }
 
     pub fn drain_worker_events(&mut self) {
