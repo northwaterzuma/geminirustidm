@@ -127,7 +127,13 @@ pub fn execute_command(core: &mut AppCore, command: &str, args: &Value) -> Comma
         "show" => {
             let task_id = arg_str(args, "task_id").unwrap_or_default();
             match core.coordinator.tasks.get(&task_id) {
-                Some(task) => CommandExecution::ok(json!({ "task": task_detail(task) })),
+                Some(task) => {
+                    let task = task.clone();
+                    // Populate the response's task_id/task_state/revision so the
+                    // CLI `wait` poll loop can detect the terminal state.
+                    let data = json!({ "task": task_detail(&task) });
+                    CommandExecution::task(task, data, false)
+                }
                 None => CommandExecution::fail(error(ErrorCode::NotFound, format!("任务不存在: {}", task_id))),
             }
         }
@@ -472,6 +478,28 @@ mod tests {
         let show = execute_command(&mut core, "show-window", &json!({}));
         assert!(show.changed);
         assert!(core.show_requested);
+    }
+
+    #[test]
+    fn show_response_carries_task_state_for_wait_polling() {
+        let mut core = core();
+        let task_id = add(&mut core);
+        let envelope = BridgeEnvelope {
+            token: "test".into(),
+            instance_id: "cli".into(),
+            profile_id: "default".into(),
+            request: mdm_ipc::BrowserBridgeRequest {
+                version: mdm_ipc::PROTOCOL_VERSION_V1,
+                request_id: "show-1".into(),
+                idempotency_key: String::new(),
+                op: "app.command".into(),
+                payload: json!({"command": "show", "args": {"task_id": task_id}}),
+            },
+        };
+        let (response, _) = handle_app_command(&mut core, &envelope, "tester");
+        assert_eq!(response.status, mdm_ipc::ResponseStatus::Ok);
+        assert_eq!(response.task_id.as_deref(), Some(task_id.as_str()));
+        assert_eq!(response.task_state, Some(TaskState::Queued));
     }
 
     #[test]
