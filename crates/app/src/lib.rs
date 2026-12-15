@@ -8,6 +8,7 @@ pub mod model;
 pub mod queue;
 pub mod runner;
 pub mod scheduler;
+pub mod store;
 pub mod sync;
 pub mod task_coordinator;
 pub mod ui;

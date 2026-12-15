@@ -33,8 +33,69 @@ impl TaskCoordinator {
         }
     }
 
-    fn caller_key(caller: &CallerScope) -> String {
+    pub(crate) fn caller_key(caller: &CallerScope) -> String {
         format!("{}:{}:{}", caller.os_user, caller.instance_id, caller.profile_id)
+    }
+
+    pub fn next_task_counter(&self) -> u64 {
+        self.next_task_counter
+    }
+
+    pub fn next_attempt_counter(&self) -> u64 {
+        self.next_attempt_counter
+    }
+
+    pub fn restore_counters(&mut self, next_task_counter: u64, next_attempt_counter: u64) {
+        self.next_task_counter = next_task_counter.max(1);
+        self.next_attempt_counter = next_attempt_counter.max(1);
+    }
+
+    /// Looks up an existing task id for `(caller, idempotency_key)` without creating anything.
+    pub fn task_id_for_idem(&self, caller: &CallerScope, idempotency_key: &str) -> Option<String> {
+        let ckey = Self::caller_key(caller);
+        self.task_by_idem
+            .get(&(ckey, idempotency_key.to_string()))
+            .map(|(task_id, _)| task_id.clone())
+    }
+
+    /// Marks tasks that were mid-flight when the process exited as recoverable states.
+    /// Returns the number of tasks whose state changed.
+    pub fn recover_interrupted_tasks(&mut self) -> usize {
+        let mut changed = 0usize;
+        for task in self.tasks.values_mut() {
+            match task.state {
+                TaskState::Running
+                | TaskState::Resolving
+                | TaskState::Finishing
+                | TaskState::Pausing => {
+                    task.state = TaskState::Paused;
+                    task.phase = None;
+                    task.reason = Some("interrupted_by_exit".to_string());
+                    task.attempt_id = None;
+                    task.revision += 1;
+                    changed += 1;
+                }
+                TaskState::Cancelling => {
+                    task.state = TaskState::Cancelled;
+                    task.phase = None;
+                    task.reason = Some("cancelled_by_exit".to_string());
+                    task.attempt_id = None;
+                    task.revision += 1;
+                    changed += 1;
+                }
+                TaskState::HandoffPending => {
+                    task.state = TaskState::Failed;
+                    task.phase = None;
+                    task.error_code = Some("HandoffInterrupted".to_string());
+                    task.reason = Some("handoff interrupted by exit".to_string());
+                    task.attempt_id = None;
+                    task.revision += 1;
+                    changed += 1;
+                }
+                _ => {}
+            }
+        }
+        changed
     }
 
     fn hash_token(token: &str) -> String {
@@ -177,7 +238,7 @@ impl TaskCoordinator {
             committed_revision: None,
         };
 
-        let task = TaskRecord::new_queued(
+        let mut task = TaskRecord::new_queued(
             task_id.clone(),
             ckey,
             idempotency_key.to_string(),
@@ -189,6 +250,7 @@ impl TaskCoordinator {
             media_intent,
             TaskState::HandoffPending,
         );
+        task.created_at_utc = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
 
         self.tasks.insert(task_id.clone(), task);
         self.handoffs_by_idem.insert(idem_tuple.clone(), handoff);
@@ -563,7 +625,7 @@ impl TaskCoordinator {
 
         let task_id = format!("task-{}", self.next_task_counter);
         self.next_task_counter += 1;
-        let task = TaskRecord::new_queued(
+        let mut task = TaskRecord::new_queued(
             task_id.clone(),
             ckey,
             idempotency_key.to_string(),
@@ -575,6 +637,7 @@ impl TaskCoordinator {
             media_intent,
             TaskState::Queued,
         );
+        task.created_at_utc = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
         self.tasks.insert(task_id.clone(), task);
         self.task_by_idem.insert(idem_tuple, (task_id.clone(), digest));
 
@@ -679,6 +742,8 @@ impl TaskCoordinator {
                     return BrowserBridgeResponse::error(request_id, ErrorCode::InvalidState, "Cannot pause terminal task", false, None);
                 }
                 task.state = TaskState::Paused;
+                task.phase = None;
+                task.attempt_id = None;
                 task.revision += 1;
             }
             ControlOp::Resume | ControlOp::Retry => {
