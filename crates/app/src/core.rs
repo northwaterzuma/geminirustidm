@@ -252,7 +252,7 @@ pub struct AppCore {
     pub startup_warnings: Vec<String>,
     pub last_flush_error: Option<String>,
     state_dirty: bool,
-    progress_dirty: bool,
+    pub(crate) progress_dirty: bool,
     last_progress_flush: Instant,
     started_at: Instant,
 }

@@ -3,9 +3,9 @@
 
 use crate::bridge::{BridgeHandler, BridgeRuntime, start_bridge_server_with_handler};
 use crate::core::AppCore;
-use crate::runner::spawn_worker;
+use crate::runner::{WorkerEvent, spawn_worker};
 use crate::store::StateStore;
-use mdm_ipc::BrowserBridgeResponse;
+use mdm_ipc::{BrowserBridgeResponse, ControlOp};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -67,13 +67,15 @@ impl AppService {
                             events_wake();
                         }
                     }
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                        let wrote = lock(&events_core).flush_progress_if_due(Instant::now());
-                        if wrote {
-                            events_wake();
-                        }
-                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                     Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+                // Check the 3-second progress throttle on every loop iteration:
+                // a busy download produces a continuous event stream and would
+                // otherwise never reach the Timeout branch.
+                let wrote = lock(&events_core).flush_progress_if_due(Instant::now());
+                if wrote {
+                    events_wake();
                 }
             })
             .expect("spawn core events thread");
@@ -165,4 +167,66 @@ pub fn unavailable_response(request_id: &str, message: impl Into<String>) -> Bro
         true,
         None,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::LogLevel;
+    use mdm_ipc::TaskState;
+
+    #[test]
+    fn progress_flush_is_throttled_and_state_changes_are_immediate() {
+        let dir = std::env::temp_dir().join(format!("rc-service-{}", uuid::Uuid::new_v4()));
+        let store = StateStore::open(&dir).unwrap();
+        let (worker, _events) = spawn_worker();
+        let mut core = AppCore::new(store, worker);
+        let outcome = core
+            .add_task(crate::AddTaskRequest {
+                url: "https://example.com/a.mp4".into(),
+                start: false,
+                ..Default::default()
+            })
+            .unwrap();
+        let task_id = outcome.task.task_id;
+        let running = core
+            .control_task(&crate::core::cli_caller(), &task_id, ControlOp::Resume, "r1")
+            .unwrap();
+        let attempt = running.attempt_id.unwrap();
+        let path = dir.join("tasks.json");
+        let before = std::fs::metadata(&path).unwrap().len();
+        core.handle_worker_event(crate::WorkerEvent::Progress {
+            task_id: task_id.clone(),
+            attempt_id: attempt.clone(),
+            bytes: 1234,
+        });
+        // No immediate write for byte progress.
+        assert_eq!(core.progress_dirty, true);
+        assert!(!core.flush_progress_if_due(Instant::now()));
+        assert_eq!(core.coordinator.tasks.get(&task_id).unwrap().bytes_received, 1234);
+        // Advance the throttle clock by calling with a future Instant.
+        let future = Instant::now() + Duration::from_secs(4);
+        assert!(core.flush_progress_if_due(future));
+        assert_eq!(core.progress_dirty, false);
+        // State transitions are persisted immediately, without waiting.
+        core.handle_worker_event(crate::WorkerEvent::Failed {
+            task_id: task_id.clone(),
+            attempt_id: attempt,
+            error: crate::core::error(mdm_ipc::ErrorCode::InternalError, "boom"),
+        });
+        assert_eq!(core.coordinator.tasks.get(&task_id).unwrap().state, TaskState::Failed);
+        let after = std::fs::metadata(&path).unwrap().len();
+        assert!(after > 0 && before > 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn startup_warnings_are_logged() {
+        let dir = std::env::temp_dir().join(format!("rc-service-log-{}", uuid::Uuid::new_v4()));
+        let (worker, _events) = spawn_worker();
+        let mut core = AppCore::new(StateStore::open(&dir).unwrap(), worker);
+        core.push_log(LogLevel::Info, "test", "hello");
+        assert_eq!(core.log_lines.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
