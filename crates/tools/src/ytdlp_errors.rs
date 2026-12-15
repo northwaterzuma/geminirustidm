@@ -10,6 +10,7 @@ pub enum YtDlpErrorCategory {
     RateLimited,
     AuthRequired,
     AuthRejected,
+    CookiesRequired,
     BotBlocked,
     IpBlocked,
     GeoBlocked,
@@ -27,6 +28,7 @@ impl YtDlpErrorCategory {
             Self::RateLimited => ErrorCode::RateLimited,
             Self::AuthRequired => ErrorCode::AuthRequired,
             Self::AuthRejected => ErrorCode::AuthRejected,
+            Self::CookiesRequired => ErrorCode::AuthRequired,
             Self::BotBlocked => ErrorCode::BotBlocked,
             Self::IpBlocked => ErrorCode::IpBlocked,
             Self::GeoBlocked => ErrorCode::GeoBlocked,
@@ -43,7 +45,30 @@ impl YtDlpErrorCategory {
     }
 }
 
-/// Classifies yt-dlp / FFmpeg stderr output into the 12 canonical error categories.
+/// Extracts the most relevant error line from yt-dlp stderr for user-facing messages.
+fn summarize_stderr(stderr: &str) -> Option<String> {
+    let lines: Vec<&str> = stderr
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let chosen = lines
+        .iter()
+        .rev()
+        .find(|line| line.to_ascii_lowercase().contains("error:"))
+        .or_else(|| lines.last())?;
+    let cleaned = chosen
+        .split_once("ERROR:")
+        .map(|(_, rest)| rest.trim())
+        .unwrap_or(chosen);
+    let mut summary: String = cleaned.chars().take(240).collect();
+    if cleaned.chars().count() > 240 {
+        summary.push('…');
+    }
+    Some(summary)
+}
+
+/// Classifies yt-dlp / FFmpeg stderr output into the canonical error categories.
 /// Never conflates all 403 responses into generic network failure.
 pub fn classify_ytdlp_stderr(stderr: &str) -> (YtDlpErrorCategory, ErrorDetail) {
     let lower = stderr.to_ascii_lowercase();
@@ -62,11 +87,13 @@ pub fn classify_ytdlp_stderr(stderr: &str) -> (YtDlpErrorCategory, ErrorDetail) 
         YtDlpErrorCategory::IpBlocked
     } else if lower.contains("cookies are no longer valid") || lower.contains("http error 401") || lower.contains("session expired") {
         YtDlpErrorCategory::AuthRejected
+    } else if lower.contains("fresh cookies") || lower.contains("cookies are needed") || lower.contains("cookies are required") || lower.contains("use --cookies") || lower.contains("cookies-from-browser") || lower.contains("login required") {
+        YtDlpErrorCategory::CookiesRequired
     } else if lower.contains("private video") || lower.contains("members-only") || lower.contains("sign in to view") || lower.contains("age-restricted") {
         YtDlpErrorCategory::AuthRequired
     } else if lower.contains("requested format is not available") || lower.contains("format not found") {
         YtDlpErrorCategory::FormatUnavailable
-    } else if lower.contains("unable to extract") || lower.contains("nsig extraction failed") || lower.contains("signature extraction failed") {
+    } else if lower.contains("unable to extract") || lower.contains("nsig extraction failed") || lower.contains("signature extraction failed") || lower.contains("aweme detail unavailable") || lower.contains("signature scheme") {
         YtDlpErrorCategory::ExtractorChanged
     } else if lower.contains("postprocessing:") || lower.contains("ffmpeg exited with") || lower.contains("conversion failed") || lower.contains("error muxing") {
         YtDlpErrorCategory::MergeFailed
@@ -82,9 +109,24 @@ pub fn classify_ytdlp_stderr(stderr: &str) -> (YtDlpErrorCategory, ErrorDetail) 
         None
     };
 
+    let summary = summarize_stderr(stderr);
+    let message = match (category, summary) {
+        (YtDlpErrorCategory::CookiesRequired, Some(summary)) => format!(
+            "站点要求有效的浏览器 Cookie 或请求签名：{}。请先在浏览器中打开该站点并保持登录，或更新 yt-dlp 组件后重试",
+            summary
+        ),
+        (YtDlpErrorCategory::CookiesRequired, None) => {
+            "站点要求有效的浏览器 Cookie 或请求签名。请先在浏览器中打开该站点并保持登录，或更新 yt-dlp 组件后重试".to_string()
+        }
+        (category, Some(summary)) => {
+            format!("Media pipeline classified error as {:?}: {}", category, summary)
+        }
+        (category, None) => format!("Media pipeline classified error as {:?}", category),
+    };
+
     let detail = ErrorDetail {
         code: category.to_error_code(),
-        message: format!("Media pipeline classified error as {:?}", category),
+        message,
         retryable: category.is_retryable(),
         retry_after_ms,
     };

@@ -275,3 +275,31 @@ build --release 均完成。证据：GitHub Actions run 页面。上一个稳定
 - CI run **49531677507**：4/4 jobs success；Windows / Ubuntu / macOS 三平台 `cargo check` + `cargo test` 全部通过（本机 Windows GNU 工具链在无空格 `CARGO_TARGET_DIR` 下实测 76 passed / 0 failed）。
 - Release run **49532904618**（tag `v0.1.7`）success；资产 `rustcatch-win64-portable-unsigned-test.zip` 212,016,042 B，SHA-256 `454dc46d36b53db5efe237872e9445cad817d834446f2d86ce760d529aee5069`；范围请求核对包内 `extension/background.js` 17,581 B、`manifest.json` 1,278 B（含 key）、`rustcatch.exe` 8,579,072 B、`rustcatch-nmhost.exe` 1,136,128 B、`rustcatch-cli.exe` 650,240 B。
 - 真机边界：扩展在 Chrome/Edge 里的实际拦截仍待用户加载 `extension/` 后目测确认（本机未自动加载扩展）。
+
+## 抖音 403 / Fresh cookies 修复（2026-12-15）
+
+用户下载 `https://www.douyin.com/video/7716620945615539497` 报 `yt-dlp failed: Fresh cookies (not necessarily logged in) are needed`，且被误分类为 `NetworkError`。
+
+根因（已用 yt-dlp 2026.12.12 实测复现）：
+
+- yt-dlp 内置 `DouyinIE` 向 `https://www.douyin.com/aweme/v1/web/aweme/detail/` 发的是**未签名**请求，抖音返回 403 / 空 `aweme_detail`，yt-dlp 统一抛出 `Fresh cookies ...`。真正缺的是 `x-secsdk-web-signature` 查询签名与 `aid=6383`（1080p 档位），不是浏览器 Cookie。上游修复 PR yt-dlp/yt-dlp#17826（viking1304，截至 2026-12-15 仍为 open）给出了完整算法：
+  1. `POST https://www.douyin.com/ttwid/register`（`{"aid":6383,"service":"www.douyin.com"}`）取 `ttwid` Cookie；
+  2. `passport_csrf_token` 填随机 uuid hex；
+  3. `uifid` 取 Cookie，否则取 `GET https://www.douyin.com/` 响应头 `x-tt-trace-host`；
+  4. `signature = md5(f"{uifid}_{timestamp}_{A96D855A08C0A9707F8BEF0D9A527E4E}_{urlencode(query)}")`，query 追加 `uifid`、`timestamp`、`x-secsdk-web-signature`。
+- 用纯 Python 按该算法直连实测：200，返回 `aweme_detail`（19 档 bit_rate）；`yt-dlp.exe --plugin-dirs` 加载本仓库插件后 `-F` 列出 1080p（h265 361k），实际下载成功：`19.82 MiB / 1920x1080 / mp4`，全程零 Cookie、零登录。
+
+本轮改动：
+
+- `extras/yt-dlp-plugins/rustcatch/yt_dlp_plugins/extractor/rustcatch_douyin.py`（新增）：yt-dlp 提取器插件，继承内置 `DouyinIE` 覆盖 `_real_extract`，实现上述取 cookie + 签名；失败时抛出明确 `ExtractorChanged` 线索文案。
+- `crates/tools/src/proc.rs::build_ytdlp_command`：当 `yt-dlp.exe` 同级的 `plugins/` 目录存在时追加 `--plugin-dirs <绝对路径>`；目录不存在时行为不变（开发/测试环境无影响）。新增单测 `test_ytdlp_command_passes_plugin_dirs_when_plugins_exist`。
+- `.github/workflows/release.yml`：打包时把 `extras/yt-dlp-plugins/*` 复制到 `components/yt-dlp/plugins/`（插件实际路径 `components/yt-dlp/plugins/rustcatch/yt_dlp_plugins/extractor/rustcatch_douyin.py`；注意当前 yt-dlp 的 `--plugin-dirs` 需要“父目录”，其子目录再含 `yt_dlp_plugins/extractor`）。
+- `crates/tools/src/ytdlp_errors.rs`：新增 `CookiesRequired` 分类（→ `ErrorCode::AuthRequired`，不可重试），匹配 `fresh cookies` / `cookies are needed` / `--cookies` / `cookies-from-browser` / `login required`；`ExtractorChanged` 增加 `aweme detail unavailable` / `signature scheme`；`ErrorDetail.message` 附带 stderr 最后一条 `ERROR:` 摘要（≤240 字符）。新增单测 `test_fresh_cookies_is_actionable_not_network`。
+- `docs/YOUTUBE_ERROR_MAP.md`：同步 13 类错误映射。
+
+本机验证：
+
+- `CARGO_TARGET_DIR=C:/Users/admin/rc-target cargo test --workspace --no-fail-fast`：全部通过（含新增 2 项）。
+- 模拟发布目录 `components/yt-dlp/plugins/rustcatch/yt_dlp_plugins/extractor/` + `--plugin-dirs`：`--simulate --print` 输出 `1920x1080 | mp4`；完整下载 19.82 MiB 成功。
+
+边界：插件依赖 `yt_dlp.extractor.tiktok.DouyinIE` 的私有方法（`_parse_aweme_video_app` 等）与抖音当前签名算法；上游合并修复或抖音改签名后需同步更新插件。CI/发布验证结果见下方 v0.1.8 记录。

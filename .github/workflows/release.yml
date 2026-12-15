@@ -119,6 +119,8 @@ jobs:
           Copy-Item target/x86_64-pc-windows-msvc/release/rustcatch-nmhost.exe dist/rustcatch-win64/
           Copy-Item extension/* dist/rustcatch-win64/extension/ -Recurse
           Copy-Item dist/components/* dist/rustcatch-win64/components/ -Recurse -Force
+          New-Item -ItemType Directory -Force -Path dist/rustcatch-win64/components/yt-dlp/plugins | Out-Null
+          Copy-Item extras/yt-dlp-plugins/* dist/rustcatch-win64/components/yt-dlp/plugins/ -Recurse -Force
           Copy-Item dist/resolved-COMPONENT_LOCK.json dist/rustcatch-win64/COMPONENT_LOCK.json -Force
           Copy-Item THIRD_PARTY_NOTICES, LICENSE, examples/config.toml dist/rustcatch-win64/
           Compress-Archive -Path dist/rustcatch-win64/* -DestinationPath dist/rustcatch-win64-portable-unsigned-test.zip

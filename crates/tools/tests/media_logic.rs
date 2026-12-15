@@ -69,6 +69,25 @@ fn test_error_classifier_distinguishes_all_categories() {
 }
 
 #[test]
+fn test_fresh_cookies_is_actionable_not_network() {
+    let stderr = "WARNING: [Douyin] 7716620945615539497: Failed to download web detail JSON: HTTP Error 403: Forbidden\nERROR: [Douyin] 7716620945615539497: Fresh cookies (not necessarily logged in) are needed";
+    let (category, detail) = classify_ytdlp_stderr(stderr);
+    assert_eq!(category, YtDlpErrorCategory::CookiesRequired);
+    assert_eq!(detail.code, mdm_ipc::ErrorCode::AuthRequired);
+    assert!(!detail.retryable);
+    assert!(
+        detail.message.contains("Fresh cookies"),
+        "message must keep the original reason: {}",
+        detail.message
+    );
+    assert!(
+        !detail.message.contains("classified error as Network"),
+        "must not fall back to generic Network: {}",
+        detail.message
+    );
+}
+
+#[test]
 fn test_only_network_and_rate_limited_are_retryable() {
     for (msg, retryable) in [
         ("HTTP Error 429: Too Many Requests", true),

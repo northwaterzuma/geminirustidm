@@ -44,6 +44,18 @@ pub fn build_ytdlp_command(
         "--ffmpeg-location".to_string(),
         ffmpeg_dir.to_string_lossy().to_string(),
     ];
+    // Ship-time yt-dlp extractor plugins (e.g. the Douyin request-signing fix)
+    // live next to the locked yt-dlp binary under `plugins/`. Only pass the flag
+    // when the directory actually exists so dev/test invocations stay unchanged.
+    if let Some(plugin_dir) = ytdlp_bin
+        .parent()
+        .map(|dir| dir.join("plugins"))
+        .filter(|dir| dir.is_dir())
+    {
+        let plugin_dir = std::path::absolute(&plugin_dir).unwrap_or(plugin_dir);
+        args.push("--plugin-dirs".to_string());
+        args.push(plugin_dir.to_string_lossy().to_string());
+    }
     if !local_relay_proxy_url.trim().is_empty() {
         args.push("--proxy".to_string());
         args.push(local_relay_proxy_url.to_string());

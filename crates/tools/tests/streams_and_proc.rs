@@ -130,6 +130,50 @@ fn test_ytdlp_command_uses_locked_paths_and_no_shell_injection() {
 }
 
 #[test]
+fn test_ytdlp_command_passes_plugin_dirs_when_plugins_exist() {
+    let base = std::env::temp_dir().join(format!("rc-proc-plugin-test-{}", std::process::id()));
+    let ytdlp_dir = base.join("components").join("yt-dlp");
+    let plugins_dir = ytdlp_dir.join("plugins");
+    std::fs::create_dir_all(&plugins_dir).unwrap();
+    let spec = build_ytdlp_command(
+        &ytdlp_dir.join("yt-dlp.exe"),
+        &base.join("components").join("ffmpeg"),
+        &base.join("components").join("deno").join("deno.exe"),
+        "",
+        "bv*+ba/b",
+        "%(id)s.%(ext)s",
+        "https://www.douyin.com/video/7716620945615539497",
+        4,
+    )
+    .unwrap();
+    let flag = spec
+        .args
+        .iter()
+        .position(|arg| arg == "--plugin-dirs")
+        .expect("--plugin-dirs must be passed when plugins/ exists next to yt-dlp");
+    let passed = std::path::PathBuf::from(&spec.args[flag + 1]);
+    assert!(passed.is_absolute(), "plugin dir must be absolute: {:?}", passed);
+    assert_eq!(passed, plugins_dir);
+    let dash = spec.args.iter().position(|arg| arg == "--").unwrap();
+    assert!(flag < dash, "--plugin-dirs must come before --");
+    let _ = std::fs::remove_dir_all(&base);
+
+    // Without a plugins/ directory the flag must stay absent (dev/test runs).
+    let spec_without = build_ytdlp_command(
+        Path::new("C:/nonexistent/rustcatch/components/yt-dlp/yt-dlp.exe"),
+        Path::new("C:/nonexistent/rustcatch/components/ffmpeg"),
+        Path::new("C:/nonexistent/rustcatch/components/deno/deno.exe"),
+        "",
+        "bv*+ba/b",
+        "%(id)s.%(ext)s",
+        "https://www.youtube.com/watch?v=abc123",
+        4,
+    )
+    .unwrap();
+    assert!(!spec_without.args.contains(&"--plugin-dirs".to_string()));
+}
+
+#[test]
 fn test_ytdlp_command_rejects_unsafe_page_url() {
     for bad in [
         "-evil-flag",
