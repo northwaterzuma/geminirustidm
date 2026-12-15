@@ -322,3 +322,13 @@ build --release 均完成。证据：GitHub Actions run 页面。上一个稳定
   - `crates/app/build.rs`（新增）：Windows 下生成含 `1 ICON "<绝对路径>\\app.ico"` 的 .rc 并用 `embed-resource = "3"`（仅 `cfg(windows)` build-dependency）嵌入 exe；非 Windows 平台跳过。本机 windows-gnu 需要 `~/.mingw64/bin` 在 PATH（windres）；CI windows-latest（MSVC）走 rc.exe。
   - `crates/app/src/main.rs`：`include_bytes!("../../../assets/icons/icon-256.png")` 经 `image`（png-only，已在 Cargo.lock）解码为 `egui::IconData`，`ViewportBuilder::with_icon` 设置窗口/任务栏图标。
 - **验证**：本机 `cargo build -p mdm-app` 通过；解析 `rustcatch.exe` PE `.rsrc` 段确认资源类型 `[3, 14]`（RT_ICON / RT_GROUP_ICON），含 7 个 PNG 图标条目；`cargo test --workspace` 全部通过。
+
+### v0.1.9 发布与验证（2026-12-15）
+
+- 提交：`8f8a881`（图标接入：exe 资源、窗口图标、扩展图标/manifest/popup）、`dee5fb0`（release.yml：BtbN autobuild 被标为非 prerelease 导致 `/releases/latest` 拿到 autobuild、资产名无 `-latest-` → 改取 `/releases/tags/latest`，并加最近 10 个发布的正则回退）。
+- 首次 tag `v0.1.9`（8f8a881）Release run **49543884926** 在 ffmpeg 资产解析失败（`ffmpeg win64 gpl asset not found`，与代码无关）；修复后删除远端 tag 并重新指向 `dee5fb0`。
+- 主 CI run **49546097042**：4/4 jobs success（Contract / Ubuntu / Windows / macOS）。
+- Release run **49546135718**（tag `v0.1.9`）success；资产 `rustcatch-win64-portable-unsigned-test.zip` 212,288,971 B，SHA-256 `2863e792307f6878c7af660ae163ce5fcad1d0a17e77c5ead9d144ab94b345ee`。
+- 已下载核对 zip：`extension/icon-{16,32,48,128}.png` 齐全；`manifest.json` 含 `icons` 与 `action.default_icon`；`rustcatch.exe` PE `.rsrc` 资源类型 `[3, 14]`（RT_ICON / RT_GROUP_ICON）含 7 个 PNG 图标条目；抖音签名插件仍在包内。
+- 证据：`evidence/RELEASE-v0.1.9-icons/RESULTS.md`。
+- 真机边界：窗口/任务栏图标与扩展图标需用户换 v0.1.9 包后目测确认；`assets/icons/app.icns` 已入库但当前 CI 不构建 macOS .app 包，暂未生效。
