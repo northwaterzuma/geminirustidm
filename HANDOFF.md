@@ -303,3 +303,11 @@ build --release 均完成。证据：GitHub Actions run 页面。上一个稳定
 - 模拟发布目录 `components/yt-dlp/plugins/rustcatch/yt_dlp_plugins/extractor/` + `--plugin-dirs`：`--simulate --print` 输出 `1920x1080 | mp4`；完整下载 19.82 MiB 成功。
 
 边界：插件依赖 `yt_dlp.extractor.tiktok.DouyinIE` 的私有方法（`_parse_aweme_video_app` 等）与抖音当前签名算法；上游合并修复或抖音改签名后需同步更新插件。CI/发布验证结果见下方 v0.1.8 记录。
+
+### v0.1.8 发布与验证（2026-12-15）
+
+- 提交：`f42c268`（抖音签名插件 + 错误分类 + 发布打包）。
+- 主 CI run **49538134794**：4/4 jobs success（Contract / Ubuntu / Windows 一次通过；macOS 首次排队超时被取消，`gh run rerun --failed` 后 success）。
+- Release run **49538161186**（tag `v0.1.8`）success；资产 `rustcatch-win64-portable-unsigned-test.zip` 212,021,867 B，SHA-256 `6d0fc3079f7db73910a461d09372dbdf3dc24ad1eb241b40602ffb49ccf913d7`；已下载核对 zip 内 `components/yt-dlp/plugins/rustcatch/yt_dlp_plugins/extractor/rustcatch_douyin.py`（3,943 B，含 `class DouyinIE` 与 salt），并从该 zip 解出 yt-dlp 组件实测 `--simulate --print` → `1920x1080 | mp4`。
+- 证据：`evidence/RELEASE-v0.1.8-douyin-signature/RESULTS.md`。
+- 真机边界：v0.1.8 桌面端 GUI 实际点击下载需用户换新包确认；插件依赖内置 `DouyinIE` 私有方法与抖音当前签名算法，上游合并 PR #17826 或抖音改签名后需更新。
