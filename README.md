@@ -9,8 +9,7 @@
 - `crates/tools`：受控 `yt-dlp + EJS + Deno + FFmpeg/ffprobe` 进程树编排、Arroxy 12 类错误分类器、`MediaIntent` 格式/音轨/字幕选择器、播放列表分页去重、HLS/DASH 清单解析与 DRM 识别、本地限速转发 `LocalRelaySession`、组件锁 SHA-256 核验器、默认禁用的 `FluxExperimental` 门控。
 - `crates/app`：唯一 `TaskCoordinator` 状态机、两阶段浏览器接管（`prepare -> 确认浏览器取消 -> commit / abort`）与 `RecoverHandoff`、`nav_epoch` 候选聚合、多队列与 DST/睡眠感知调度器、四步站点抓取与离线链接改写、周期同步队列、批量/剪贴板/脱敏导入导出、IDM 经典浅色界面（`UI-01..UI-12`）。
 - `crates/nmhost`：`com.rustcatch.bridge` Native Messaging 宿主二进制。
-- `crates/mcp`：9 项结构化工具的 stdio MCP 服务端（默认无删文件与任意命令权限）。
-- `crates/cli`：`rustcatch-cli` 命令行控制与宿主注册工具（标准退出码 `0/2/3/4/5/10`）。
+- `crates/cli`：`rustcatch-cli` 命令行客户端与宿主注册工具，经本地命名管道驱动运行中的桌面端（用法见 `docs/CLI.md`，标准退出码 `0/2/3/4/5/10`）。MCP 服务端已于 v0.2.0 冻结移除，待命令总线稳定后以薄代理回归。
 - `crates/labserver`：离线确定性协议与故障注入测试服务。
 - `extension/`：Chrome / Edge MV3 正式单扩展（内置两阶段接管、视频浮条与猫抓 API 桥接）。
 - `.github/workflows/ci.yml` & `release.yml`：GitHub Actions 跨平台自动编译、测试与打包流水线。

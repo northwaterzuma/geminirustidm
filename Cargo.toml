@@ -6,7 +6,6 @@ members = [
     "crates/tools",
     "crates/app",
     "crates/nmhost",
-    "crates/mcp",
     "crates/cli",
     "crates/labserver",
 ]

@@ -76,7 +76,7 @@ jobs:
         run: |
           cargo test --workspace --target ${{ matrix.target }}
 
-      - name: Build Release Binaries (rustcatch, rustcatch-cli, rustcatch-mcp, rustcatch-nmhost)
+      - name: Build Release Binaries (rustcatch, rustcatch-cli, rustcatch-nmhost)
         run: |
           cargo build --release --workspace --target ${{ matrix.target }}
 

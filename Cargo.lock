@@ -2738,16 +2738,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustcatch-mcp"
-version = "0.1.0"
-dependencies = [
- "mdm-app",
- "mdm-ipc",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "rustcatch-nmhost"
 version = "0.1.0"
 dependencies = [

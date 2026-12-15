@@ -125,7 +125,6 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist/rustcatch-win64/components
           Copy-Item target/x86_64-pc-windows-msvc/release/rustcatch.exe dist/rustcatch-win64/
           Copy-Item target/x86_64-pc-windows-msvc/release/rustcatch-cli.exe dist/rustcatch-win64/
-          Copy-Item target/x86_64-pc-windows-msvc/release/rustcatch-mcp.exe dist/rustcatch-win64/
           Copy-Item target/x86_64-pc-windows-msvc/release/rustcatch-nmhost.exe dist/rustcatch-win64/
           Copy-Item extension/* dist/rustcatch-win64/extension/ -Recurse
           Copy-Item dist/components/* dist/rustcatch-win64/components/ -Recurse -Force

@@ -1,3 +1,5 @@
+> **状态（v0.2.0）**：`crates/mcp` 的假实现已从工作区与发布包移除；MCP 冻结，待命令总线（`docs/CLI.md`）稳定后再以薄代理接回。本文件仅作历史权限设计记录。
+
 # MCP 服务端权限边界与安全规范 (MCP_PERMISSIONS - P4-T02)
 
 - **模块位置**：`crates/mcp/src/lib.rs`
