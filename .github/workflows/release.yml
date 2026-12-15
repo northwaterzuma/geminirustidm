@@ -69,13 +69,23 @@ jobs:
           Copy-Item $denoExe.FullName $denoPath -Force
           $denoSha = (Get-FileHash -Algorithm SHA256 $denoPath).Hash.ToLowerInvariant()
 
-          $ffmpegRelease = Invoke-RestMethod -Headers $headers 'https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/latest'
+          # BtbN 现在把每日 autobuild 也标成正式发布，/releases/latest 会拿到 autobuild（资产名无 -latest-）。
+          # 固定取滚动 tag `latest` 的发布；万一命名再变，回退到最近 10 个发布里按正则找。
+          $ffmpegPattern = '^ffmpeg-(n\d+\.\d+)(-latest|-g[0-9a-f]+|-\d+-g[0-9a-f]+)?-win64-gpl-\d+\.\d+\.zip$'
+          $ffmpegRelease = Invoke-RestMethod -Headers $headers 'https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/tags/latest'
           $ffmpegAsset = $ffmpegRelease.assets |
-            Where-Object { $_.name -match '^ffmpeg-(n\d+\.\d+)-latest-win64-gpl-\d+\.\d+\.zip$' } |
-            Sort-Object { [version]($_.name -replace '^ffmpeg-n(\d+\.\d+)-.*$', '$1') } -Descending |
+            Where-Object { $_.name -match $ffmpegPattern } |
+            Sort-Object { [version]($_.name -replace '^ffmpeg-n(\d+\.\d+).*$', '$1') } -Descending |
             Select-Object -First 1
-          if (-not $ffmpegAsset) { throw 'ffmpeg win64 gpl asset not found in BtbN/FFmpeg-Builds latest release' }
-          $ffmpegVersion = $ffmpegAsset.name -replace '^ffmpeg-(n\d+\.\d+)-latest-win64-gpl-\d+\.\d+\.zip$', '$1'
+          if (-not $ffmpegAsset) {
+            $ffmpegReleases = Invoke-RestMethod -Headers $headers 'https://api.github.com/repos/BtbN/FFmpeg-Builds/releases?per_page=10'
+            $ffmpegAsset = $ffmpegReleases | ForEach-Object { $_.assets } |
+              Where-Object { $_.name -match $ffmpegPattern } |
+              Sort-Object { [version]($_.name -replace '^ffmpeg-n(\d+\.\d+).*$', '$1') } -Descending |
+              Select-Object -First 1
+          }
+          if (-not $ffmpegAsset) { throw 'ffmpeg win64 gpl asset not found in BtbN/FFmpeg-Builds releases' }
+          $ffmpegVersion = $ffmpegAsset.name -replace '^ffmpeg-(n\d+\.\d+).*$', '$1'
           $ffmpegZip = Join-Path $dist 'ffmpeg.zip'
           Invoke-WebRequest -Headers $headers -Uri $ffmpegAsset.browser_download_url -OutFile $ffmpegZip
           $ffmpegTmp = Join-Path $dist 'ffmpeg-unpack'
