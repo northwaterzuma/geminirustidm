@@ -8,6 +8,7 @@ pub mod fonts;
 pub mod grabber;
 pub mod model;
 pub mod queue;
+pub mod recycle;
 pub mod runner;
 pub mod scheduler;
 pub mod service;

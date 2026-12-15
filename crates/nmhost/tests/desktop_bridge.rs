@@ -1,13 +1,13 @@
 //! End-to-end test: extension protocol -> rustcatch-nmhost -> local bridge pipe/socket
 //! -> desktop TaskCoordinator. Verifies the browser handoff reaches the desktop app.
 
-use mdm_app::bridge::{process_bridge_envelope, start_bridge_server_at};
+use mdm_app::bridge::{BridgeHandler, process_bridge_envelope, start_bridge_server_at};
 use mdm_app::TaskCoordinator;
 use mdm_ipc::{compute_hello_hmac, ErrorCode, ResponseStatus, TaskState};
 use rustcatch_nmhost::{LocalDesktopBridge, NativeHostSession};
 use serde_json::json;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const ORIGIN: &str = "chrome-extension://rustcatch-test";
@@ -99,40 +99,22 @@ fn handoff_is_forwarded_to_desktop_coordinator_and_committed() {
             std::env::temp_dir().join(format!("{}.token", name)),
         )
     };
-    let runtime = start_bridge_server_at(&endpoint, &token_path).expect("bridge server starts");
-
-    // Pump bridge jobs into a desktop-side coordinator, like the UI thread does.
-    let stop = Arc::new(AtomicBool::new(false));
-    let pump_stop = Arc::clone(&stop);
-    let pump = std::thread::spawn(move || {
-        let mut coordinator = TaskCoordinator::new();
-        let mut handled = 0usize;
-        loop {
-            match runtime.jobs.recv_timeout(Duration::from_millis(100)) {
-                Ok(job) => {
-                    let now = SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_millis() as u64;
-                    let outcome = process_bridge_envelope(
-                        &mut coordinator,
-                        "tester",
-                        &job.envelope,
-                        now,
-                    );
-                    let _ = job.reply.send(outcome.response);
-                    handled += 1;
-                }
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                    if pump_stop.load(Ordering::SeqCst) {
-                        break;
-                    }
-                }
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-            }
-        }
-        (coordinator, handled)
+    // The bridge executes every envelope directly against a desktop-side coordinator.
+    let coordinator = Arc::new(Mutex::new(TaskCoordinator::new()));
+    let handled = Arc::new(AtomicUsize::new(0));
+    let handler_coordinator = Arc::clone(&coordinator);
+    let handler_count = Arc::clone(&handled);
+    let handler: BridgeHandler = Arc::new(move |envelope| {
+        let mut coordinator = handler_coordinator.lock().unwrap();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        let outcome = process_bridge_envelope(&mut coordinator, "tester", &envelope, now);
+        handler_count.fetch_add(1, Ordering::SeqCst);
+        outcome.response
     });
+    let runtime = start_bridge_server_at(&endpoint, &token_path, handler).expect("bridge server starts");
 
     let mut session = NativeHostSession::new(vec![ORIGIN.to_string()], ORIGIN.to_string())
         .with_desktop_bridge(Box::new(LocalDesktopBridge {
@@ -194,9 +176,8 @@ fn handoff_is_forwarded_to_desktop_coordinator_and_committed() {
     assert_eq!(commit.task_state, Some(TaskState::Queued));
     assert_eq!(commit.task_id.as_deref(), Some(task_id.as_str()));
 
-    stop.store(true, Ordering::SeqCst);
-    let (coordinator, handled) = pump.join().expect("pump thread");
-    assert_eq!(handled, 2, "both prepare and commit must reach the desktop app");
+    assert_eq!(handled.load(Ordering::SeqCst), 2, "both prepare and commit must reach the desktop app");
+    let coordinator = coordinator.lock().unwrap();
     let task = coordinator.tasks.get(&task_id).expect("desktop task exists");
     assert_eq!(task.state, TaskState::Queued);
     assert_eq!(task.worker_source_url, "https://files.example.invalid/report.zip");

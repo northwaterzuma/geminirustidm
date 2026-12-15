@@ -434,6 +434,48 @@ impl AppCore {
         Ok(())
     }
 
+    /// Validates an `add` request and returns exactly what would be created.
+    pub fn dry_run_add(req: &AddTaskRequest) -> Result<serde_json::Value, ErrorDetail> {
+        if !is_safe_http_url(&req.url) {
+            return Err(error(ErrorCode::InvalidRequest, "url 必须是 http(s) 地址"));
+        }
+        let media_url = req.media_url.as_deref().filter(|url| !url.trim().is_empty());
+        if let Some(url) = media_url {
+            if !is_safe_http_url(url) {
+                return Err(error(ErrorCode::InvalidRequest, "media_url 必须是 http(s) 地址"));
+            }
+        }
+        let kind = req.media_kind.as_deref().unwrap_or("hls").to_ascii_lowercase();
+        if media_url.is_some() && !matches!(kind.as_str(), "hls" | "dash" | "video" | "audio") {
+            return Err(error(ErrorCode::InvalidRequest, "media_kind 只接受 hls / dash / video / audio"));
+        }
+        let file_name_hint = req
+            .file_name_hint
+            .clone()
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| derive_file_name_hint(&req.url));
+        let directory = req
+            .directory
+            .clone()
+            .filter(|dir| !dir.trim().is_empty())
+            .unwrap_or_else(default_download_directory);
+        Ok(serde_json::json!({
+            "source_kind": if media_url.is_some() { kind } else { "page_url".to_string() },
+            "url": mdm_ipc::redact_sensitive_url(&req.url),
+            "media_url": media_url.map(mdm_ipc::redact_sensitive_url),
+            "file_name_hint": file_name_hint,
+            "directory": directory,
+            "queue_id": req.queue_id.clone().unwrap_or_else(|| "main".to_string()),
+            "start": req.start,
+            "note": "dry-run: 未创建任务，也未提交 worker"
+        }))
+    }
+
+    /// Bridge endpoint hint shown by `status`.
+    pub fn bridge_endpoint_hint(&self) -> String {
+        mdm_ipc::bridge_endpoint()
+    }
+
     /// Creates a task from a fully validated request; optionally starts the worker.
     pub fn add_task(&mut self, req: AddTaskRequest) -> Result<AddTaskOutcome, ErrorDetail> {
         if !is_safe_http_url(&req.url) {
@@ -800,7 +842,7 @@ impl AppCore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mdm_ipc::{BrowserBridgeResponse, ResponseStatus};
+    use mdm_ipc::ResponseStatus;
 
     fn temp_dir(tag: &str) -> std::path::PathBuf {
         std::env::temp_dir().join(format!("rustcatch-core-{}-{}", tag, Uuid::new_v4()))
