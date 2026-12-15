@@ -74,6 +74,7 @@ jobs:
 
       - name: Run Rust Workspace Unit & Integration Tests
         run: |
+          cargo build --workspace --bins --target ${{ matrix.target }}
           cargo test --workspace --target ${{ matrix.target }}
 
       - name: Build Release Binaries (rustcatch, rustcatch-cli, rustcatch-nmhost)

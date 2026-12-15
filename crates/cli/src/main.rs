@@ -248,7 +248,7 @@ fn parse_global_tokens(tokens: &[String], opts: &mut Options) -> Vec<String> {
             "--human" => opts.json = false,
             "--no-start" => {
                 opts.no_start = true;
-                remaining.push("--no-start".to_string());
+                // Command-level parser still sees this flag for `add` via GLOBAL_FLAGS.
             }
             "--state-dir" => {
                 if let Some(value) = tokens.get(index + 1) {
@@ -515,10 +515,17 @@ fn main() -> ExitCode {
                     other
                 )));
             };
-            let args = match parse_command_args(spec, &tokens, &mut opts) {
+            let mut args = match parse_command_args(spec, &tokens, &mut opts) {
                 Ok(args) => args,
                 Err(err) => return exit(emit_usage_error(&err)),
             };
+            // A global --no-start placed before the command still applies to `add`.
+            if opts.no_start {
+                args.as_object_mut()
+                    .expect("command args object")
+                    .entry("no_start".to_string())
+                    .or_insert(json!(true));
+            }
             match call_desktop(other, &args, &opts) {
                 Ok(response) => emit(other, &response, &opts),
                 Err(code) => code,

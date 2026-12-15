@@ -171,7 +171,7 @@ pub fn execute_command(core: &mut AppCore, command: &str, args: &Value) -> Comma
             }
             match core.add_task(request) {
                 Ok(outcome) => {
-                    let mut data = task_detail(&outcome.task);
+                    let mut data = json!({ "task": task_detail(&outcome.task) });
                     data["started"] = json!(outcome.started);
                     data["already_existed"] = json!(outcome.already_existed);
                     CommandExecution::task(outcome.task, data, true)
@@ -211,7 +211,7 @@ pub fn execute_command(core: &mut AppCore, command: &str, args: &Value) -> Comma
                 &format!("cli-{}-{}", command, uuid::Uuid::new_v4()),
             ) {
                 Ok(task) => {
-                    let mut data = task_detail(&task);
+                    let mut data = json!({ "task": task_detail(&task) });
                     data["operation"] = json!(command);
                     if command == "remove" {
                         data["files_touched"] = json!([]);
