@@ -1,21 +1,92 @@
+//! eframe bindings. The UI thread only paints snapshots and forwards user actions
+//! to `AppCore`; all background work happens in `AppService`.
+
+use crate::core::{LogLevel, task_matches_category};
 use crate::ui::{
-    AppAction, LogLevel, RustCatchDesktopApp, UiDialog, compute_toolbar_states,
-    task_matches_category,
+    AppAction, RustCatchDesktopApp, UiDialog, compute_toolbar_states,
 };
 use mdm_ipc::TaskSnapshot;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 impl eframe::App for RustCatchDesktopApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if let Some(error) = self.bridge_error.take() {
-            self.push_log(
-                LogLevel::Error,
-                "bridge",
-                format!("本地浏览器桥接启动失败: {}", error),
-            );
+        let close_requested = ctx.input(|input| input.viewport().close_requested());
+        if close_requested {
+            if crate::core::lock_core(&self.core).settings.close_to_tray {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.hide_window(ctx);
+            } else {
+                crate::core::lock_core(&self.core).shutdown_requested = true;
+                if let Some(service) = &self.service {
+                    service.request_shutdown();
+                }
+            }
         }
-        self.drain_worker_events();
-        self.drain_bridge_jobs();
+        let shutdown = crate::core::lock_core(&self.core).shutdown_requested
+            || self
+                .service
+                .as_ref()
+                .map(|s| s.is_shutdown_requested())
+                .unwrap_or(false);
+        if shutdown {
+            self.flush_and_close(ctx);
+            return;
+        }
+
+        // Hidden windows do no painting at all: the service keeps downloading
+        // and wakes only to process a show/shutdown request.
+        if !self.visible.load(Ordering::SeqCst) {
+            let show = self
+                .service
+                .as_ref()
+                .map(|s| s.consume_show_request())
+                .unwrap_or(false);
+            if show {
+                self.show_window(ctx);
+            }
+            return;
+        }
+        let show = self
+            .service
+            .as_ref()
+            .map(|s| s.consume_show_request())
+            .unwrap_or(false);
+        if show {
+            self.show_window(ctx);
+        }
+
+        let (rows, any_running, task_count, log_count, queue_running) = {
+            let core = crate::core::lock_core(&self.core);
+            let rows: Vec<(String, TaskSnapshot)> = core
+                .coordinator
+                .tasks
+                .values()
+                .filter(|task| task_matches_category(task, &self.selected_category))
+                .map(|task| (task.task_id.clone(), task.to_snapshot()))
+                .collect();
+            let any_running = core.coordinator.tasks.values().any(|task| {
+                matches!(
+                    task.state,
+                    mdm_ipc::TaskState::Running
+                        | mdm_ipc::TaskState::Resolving
+                        | mdm_ipc::TaskState::Finishing
+                )
+            });
+            (
+                rows,
+                any_running,
+                core.coordinator.tasks.len(),
+                core.log_lines.len(),
+                core.queue_running,
+            )
+        };
+        let selected: Vec<TaskSnapshot> = self
+            .selected_task_ids
+            .iter()
+            .filter_map(|id| rows.iter().find(|(tid, _)| tid == id).map(|(_, s)| s.clone()))
+            .collect();
+        let toolbar = compute_toolbar_states(&selected, any_running);
         let mut action: Option<AppAction> = None;
 
         egui::TopBottomPanel::top("idm_menu_and_toolbar").show(ctx, |ui| {
@@ -63,19 +134,15 @@ impl eframe::App for RustCatchDesktopApp {
                     }
                 });
                 ui.menu_button("查看(V)", |ui| {
-                    if ui.button("所有下载").clicked() {
-                        action = Some(AppAction::SelectCategory(
-                            "所有下载 (All Downloads)".to_string(),
-                        ));
-                    }
-                    if ui.button("未完成").clicked() {
-                        action = Some(AppAction::SelectCategory("未完成 (Unfinished)".to_string()));
-                    }
-                    if ui.button("已完成").clicked() {
-                        action = Some(AppAction::SelectCategory("已完成 (Finished)".to_string()));
-                    }
-                    if ui.button("视频").clicked() {
-                        action = Some(AppAction::SelectCategory("视频 (Video)".to_string()));
+                    for (label, category) in [
+                        ("所有下载", "所有下载 (All Downloads)"),
+                        ("未完成", "未完成 (Unfinished)"),
+                        ("已完成", "已完成 (Finished)"),
+                        ("视频", "视频 (Video)"),
+                    ] {
+                        if ui.button(label).clicked() {
+                            action = Some(AppAction::SelectCategory(category.to_string()));
+                        }
                     }
                     ui.separator();
                     if ui.button("任务日志").clicked() {
@@ -88,104 +155,40 @@ impl eframe::App for RustCatchDesktopApp {
                     }
                 });
                 ui.separator();
-                ui.label(format!(
-                    "队列: {}",
-                    if self.queue_running {
-                        "运行中"
-                    } else {
-                        "已停止"
-                    }
-                ));
+                ui.label(format!("队列: {}", if queue_running { "运行中" } else { "已停止" }));
             });
             ui.separator();
-
-            let selected: Vec<TaskSnapshot> = self
-                .selected_task_ids
-                .iter()
-                .filter_map(|id| {
-                    self.coordinator
-                        .tasks
-                        .get(id)
-                        .map(|task| task.to_snapshot())
-                })
-                .collect();
-            let any_running = self.coordinator.tasks.values().any(|task| {
-                matches!(
-                    task.state,
-                    mdm_ipc::TaskState::Running
-                        | mdm_ipc::TaskState::Resolving
-                        | mdm_ipc::TaskState::Finishing
-                )
-            });
-            let states = compute_toolbar_states(&selected, any_running);
-
             ui.horizontal(|ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut self.add_url_input)
                         .desired_width(280.0)
                         .hint_text("输入下载直链或视频页面地址"),
                 );
-                if ui
-                    .add_enabled(states.can_add, egui::Button::new("添加地址 (Add URL)"))
-                    .clicked()
-                {
-                    let typed_url = self.add_url_input.trim().to_string();
-                    action = Some(if typed_url.is_empty() {
+                if ui.add_enabled(toolbar.can_add, egui::Button::new("添加地址 (Add URL)")).clicked() {
+                    let typed = self.add_url_input.trim().to_string();
+                    action = Some(if typed.is_empty() {
                         AppAction::OpenAddUrl
                     } else {
-                        AppAction::PrepareAddUrl(typed_url)
+                        AppAction::PrepareAddUrl(typed)
                     });
                 }
-                if ui
-                    .add_enabled(states.can_resume, egui::Button::new("恢复 (Resume)"))
-                    .clicked()
-                {
+                if ui.add_enabled(toolbar.can_resume, egui::Button::new("恢复 (Resume)")).clicked() {
                     action = Some(AppAction::ResumeSelected);
                 }
-                if ui
-                    .add_enabled(states.can_stop, egui::Button::new("停止 (Stop)"))
-                    .clicked()
-                {
+                if ui.add_enabled(toolbar.can_stop, egui::Button::new("停止 (Stop)")).clicked() {
                     action = Some(AppAction::StopSelected);
                 }
-                if ui
-                    .add_enabled(
-                        states.can_delete_record,
-                        egui::Button::new("删除记录 (Delete)"),
-                    )
-                    .clicked()
-                {
+                if ui.add_enabled(toolbar.can_delete_record, egui::Button::new("删除记录 (Delete)")).clicked() {
                     action = Some(AppAction::RemoveSelected);
                 }
                 ui.separator();
-                if ui
-                    .add_enabled(states.can_open_options, egui::Button::new("选项"))
-                    .clicked()
-                {
-                    action = Some(AppAction::OpenOptions);
-                }
-                if ui
-                    .add_enabled(states.can_open_scheduler, egui::Button::new("计划任务"))
-                    .clicked()
-                {
-                    action = Some(AppAction::OpenScheduler);
-                }
-                if ui
-                    .add_enabled(states.can_start_queue, egui::Button::new("开始队列"))
-                    .clicked()
-                {
+                if ui.add_enabled(toolbar.can_start_queue, egui::Button::new("开始队列")).clicked() {
                     action = Some(AppAction::StartQueue);
                 }
-                if ui
-                    .add_enabled(states.can_stop_queue, egui::Button::new("停止队列"))
-                    .clicked()
-                {
+                if ui.add_enabled(toolbar.can_stop_queue, egui::Button::new("停止队列")).clicked() {
                     action = Some(AppAction::StopQueue);
                 }
-                if ui
-                    .add_enabled(states.can_open_grabber, egui::Button::new("站点抓取"))
-                    .clicked()
-                {
+                if ui.add_enabled(toolbar.can_open_grabber, egui::Button::new("站点抓取")).clicked() {
                     action = Some(AppAction::OpenGrabber);
                 }
                 if ui.button("日志").clicked() {
@@ -211,16 +214,14 @@ impl eframe::App for RustCatchDesktopApp {
                     "同步队列 (Sync Queue)",
                 ] {
                     let count = self
+                        .core()
                         .coordinator
                         .tasks
                         .values()
                         .filter(|task| task_matches_category(task, category))
                         .count();
                     let label = format!("{} ({})", category, count);
-                    if ui
-                        .selectable_label(self.selected_category == category, label)
-                        .clicked()
-                    {
+                    if ui.selectable_label(self.selected_category == category, label).clicked() {
                         action = Some(AppAction::SelectCategory(category.to_string()));
                     }
                 }
@@ -232,31 +233,20 @@ impl eframe::App for RustCatchDesktopApp {
                 ui.horizontal(|ui| {
                     ui.label(&self.status_message);
                     ui.separator();
-                    ui.label(format!("任务总数: {}", self.coordinator.tasks.len()));
-                    if let Some(last) = self.log_lines.last() {
-                        ui.separator();
-                        ui.label(format!("最近日志 {}: {}", last.time, last.message));
-                    }
+                    ui.label(format!("任务总数: {}", task_count));
+                    ui.separator();
+                    ui.label(format!("日志: {} 行（CLI: rustcatch-cli logs tail）", log_count));
                 });
             });
 
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.heading("任务列表 (紧凑视图 24px 行高)");
-            ui.horizontal(|ui| {
-                ui.label("提示：单击选中，Ctrl/Shift 多选；右键打开任务菜单");
-            });
-            let rows: Vec<(String, TaskSnapshot)> = self
-                .coordinator
-                .tasks
-                .values()
-                .filter(|task| task_matches_category(task, &self.selected_category))
-                .map(|task| (task.task_id.clone(), task.to_snapshot()))
-                .collect();
+            ui.label("提示：单击选中，Ctrl/Shift 多选；右键打开任务菜单");
             ui.label(format!(
                 "当前分类: {} | 显示 {} / {} 个任务",
                 self.selected_category,
                 rows.len(),
-                self.coordinator.tasks.len()
+                task_count
             ));
             egui::ScrollArea::vertical().show(ui, |ui| {
                 if rows.is_empty() {
@@ -268,19 +258,14 @@ impl eframe::App for RustCatchDesktopApp {
                         is_selected,
                         format!(
                             "{} | {:?} | {} B | {}",
-                            snap.display_name,
-                            snap.state,
-                            snap.bytes_received.0,
-                            snap.source_display
+                            snap.display_name, snap.state, snap.bytes_received.0, snap.source_display
                         ),
                     );
                     if response.clicked() {
                         let modifiers = ui.input(|input| input.modifiers);
                         if modifiers.ctrl || modifiers.shift {
-                            if let Some(position) =
-                                self.selected_task_ids.iter().position(|id| id == &task_id)
-                            {
-                                self.selected_task_ids.remove(position);
+                            if let Some(pos) = self.selected_task_ids.iter().position(|id| id == &task_id) {
+                                self.selected_task_ids.remove(pos);
                             } else {
                                 self.selected_task_ids.push(task_id.clone());
                             }
@@ -313,22 +298,41 @@ impl eframe::App for RustCatchDesktopApp {
             self.apply_action(action);
         }
         self.show_dialogs(ctx);
-
-        let any_running = self.coordinator.tasks.values().any(|task| {
-            matches!(
-                task.state,
-                mdm_ipc::TaskState::Running
-                    | mdm_ipc::TaskState::Resolving
-                    | mdm_ipc::TaskState::Finishing
-            )
-        });
-        let _ = any_running;
-        // Poll the browser bridge queue even when no task is running.
-        ctx.request_repaint_after(Duration::from_millis(150));
+        // No polling: AppService wakes this context only when state actually changes.
     }
 }
 
 impl RustCatchDesktopApp {
+    fn hide_window(&mut self, ctx: &egui::Context) {
+        self.visible.store(false, Ordering::SeqCst);
+        if let Some(service) = &self.service {
+            service.set_visible(false);
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        self.status_message = "已隐藏到托盘（CLI 仍可控制下载）".to_string();
+    }
+
+    fn show_window(&mut self, ctx: &egui::Context) {
+        self.visible.store(true, Ordering::SeqCst);
+        if let Some(service) = &self.service {
+            service.set_visible(true);
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    }
+
+    fn flush_and_close(&mut self, ctx: &egui::Context) {
+        if let Some(service) = &self.service {
+            service.flush_before_exit();
+        } else {
+            crate::core::lock_core(&self.core).shutdown_now();
+        }
+        // Give the bridge reply writer a moment before the process exits.
+        std::thread::sleep(Duration::from_millis(80));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
     fn show_dialogs(&mut self, ctx: &egui::Context) {
         let Some(dialog) = self.open_dialog.take() else {
             return;
@@ -373,8 +377,8 @@ impl RustCatchDesktopApp {
                 self.add_url_input = url;
                 self.dialog_error = if error.is_empty() { None } else { Some(error) };
                 if submit {
-                    let submitted_url = self.add_url_input.clone();
-                    if self.prepare_add_url(&submitted_url) {
+                    let submitted = self.add_url_input.clone();
+                    if self.prepare_add_url(&submitted) {
                         next_dialog = Some(UiDialog::DownloadInfo);
                     } else {
                         next_dialog = Some(UiDialog::AddUrl);
@@ -393,35 +397,21 @@ impl RustCatchDesktopApp {
                 let mut category = self.pending_category.clone();
                 let mut queue_id = self.pending_queue_id.clone();
                 let mut start_now = self.pending_start_now;
-                let error = pending_error;
-                let mut submit = false;
-                let mut cancel = false;
                 let detail_lines = self
                     .pending_task_id
                     .as_ref()
-                    .and_then(|task_id| self.coordinator.tasks.get(task_id))
+                    .and_then(|id| crate::core::lock_core(&self.core).coordinator.tasks.get(id).cloned())
                     .map(|task| {
                         vec![
                             format!("任务 ID: {}", task.task_id),
                             format!("状态: {:?} / 阶段: {:?}", task.state, task.phase),
                             format!("已接收字节: {} B", task.bytes_received),
-                            format!(
-                                "attempt: {}",
-                                task.attempt_id.clone().unwrap_or_else(|| "无".to_string())
-                            ),
-                            format!(
-                                "错误码: {}",
-                                task.error_code.clone().unwrap_or_else(|| "无".to_string())
-                            ),
-                            format!(
-                                "原因: {}",
-                                task.reason.clone().unwrap_or_else(|| "无".to_string())
-                            ),
+                            format!("attempt: {}", task.attempt_id.clone().unwrap_or_else(|| "无".into())),
+                            format!("错误码: {}", task.error_code.clone().unwrap_or_else(|| "无".into())),
+                            format!("原因: {}", task.reason.clone().unwrap_or_else(|| "无".into())),
                         ]
                     })
-                    .unwrap_or_else(|| {
-                        vec!["任务尚未创建；点击“确定”后会显示实时状态。".to_string()]
-                    });
+                    .unwrap_or_else(|| vec!["任务尚未创建；点击“确定”后会显示实时状态。".to_string()]);
                 let categories = [
                     "所有下载 (All Downloads)",
                     "未完成 (Unfinished)",
@@ -432,6 +422,8 @@ impl RustCatchDesktopApp {
                     "文档 (Documents)",
                     "程序 (Programs)",
                 ];
+                let mut submit = false;
+                let mut cancel = false;
                 egui::Window::new("下载信息 (Download Info)")
                     .open(&mut keep_open)
                     .resizable(false)
@@ -453,22 +445,18 @@ impl RustCatchDesktopApp {
                             ui.label("保存目录");
                             ui.text_edit_singleline(&mut directory);
                         });
-                        egui::ComboBox::from_label("分类")
-                            .selected_text(&category)
-                            .show_ui(ui, |ui| {
-                                for item in categories {
-                                    ui.selectable_value(&mut category, item.to_string(), item);
-                                }
-                            });
-                        egui::ComboBox::from_label("队列")
-                            .selected_text(&queue_id)
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut queue_id, "main".to_string(), "main");
-                                ui.selectable_value(&mut queue_id, "sync".to_string(), "sync");
-                            });
+                        egui::ComboBox::from_label("分类").selected_text(&category).show_ui(ui, |ui| {
+                            for item in categories {
+                                ui.selectable_value(&mut category, item.to_string(), item);
+                            }
+                        });
+                        egui::ComboBox::from_label("队列").selected_text(&queue_id).show_ui(ui, |ui| {
+                            ui.selectable_value(&mut queue_id, "main".to_string(), "main");
+                            ui.selectable_value(&mut queue_id, "sync".to_string(), "sync");
+                        });
                         ui.checkbox(&mut start_now, "立即下载");
-                        if !error.is_empty() {
-                            ui.colored_label(egui::Color32::from_rgb(200, 40, 40), &error);
+                        if !pending_error.is_empty() {
+                            ui.colored_label(egui::Color32::from_rgb(200, 40, 40), &pending_error);
                         }
                         ui.separator();
                         ui.horizontal(|ui| {
@@ -485,7 +473,7 @@ impl RustCatchDesktopApp {
                 self.pending_category = category;
                 self.pending_queue_id = queue_id;
                 self.pending_start_now = start_now;
-                self.dialog_error = if error.is_empty() { None } else { Some(error) };
+                self.dialog_error = if pending_error.is_empty() { None } else { Some(pending_error) };
                 if submit {
                     if self.confirm_pending_download() {
                         keep_open = false;
@@ -499,31 +487,36 @@ impl RustCatchDesktopApp {
                 }
             }
             UiDialog::Options => {
-                let mut close_to_tray = self.close_to_tray;
+                let (mut close_to_tray, mut download_dir) = {
+                    let core = crate::core::lock_core(&self.core);
+                    (core.settings.close_to_tray, core.effective_download_dir())
+                };
                 let mut close = false;
                 egui::Window::new("选项 (Options)")
                     .open(&mut keep_open)
                     .resizable(false)
-                    .default_width(420.0)
+                    .default_width(460.0)
                     .show(ctx, |ui| {
                         ui.checkbox(&mut close_to_tray, "关闭窗口时最小化到托盘");
-                        ui.label("常规 / 文件类型 / 连接 / 保存目录 / 下载 / 代理 / 站点登录 / 声音：配置页将随 P5 继续补齐");
+                        ui.horizontal(|ui| {
+                            ui.label("默认下载目录");
+                            ui.text_edit_singleline(&mut download_dir);
+                        });
+                        ui.label("其它配置页：本期 CLI 仅暴露 download_dir / close_to_tray，详见 docs/CLI.md");
                         if ui.button("关闭").clicked() {
                             close = true;
                         }
                     });
-                self.close_to_tray = close_to_tray;
+                let _ = crate::core::lock_core(&self.core).set_setting("close_to_tray", if close_to_tray { "true" } else { "false" });
+                let _ = crate::core::lock_core(&self.core).set_setting("download_dir", &download_dir);
                 if close {
                     keep_open = false;
                 }
             }
             UiDialog::QueueScheduler => {
-                let queue_status = if self.queue_running {
-                    "运行中"
-                } else {
-                    "已停止"
-                };
+                let queue_status = if crate::core::lock_core(&self.core).queue_running { "运行中" } else { "已停止" };
                 let task_rows: Vec<String> = self
+                    .core()
                     .coordinator
                     .tasks
                     .values()
@@ -532,10 +525,7 @@ impl RustCatchDesktopApp {
                             "{} | {:?} | {}",
                             task.task_id,
                             task.state,
-                            task.output
-                                .queue_id
-                                .clone()
-                                .unwrap_or_else(|| "main".to_string())
+                            task.output.queue_id.clone().unwrap_or_else(|| "main".to_string())
                         )
                     })
                     .collect();
@@ -555,13 +545,11 @@ impl RustCatchDesktopApp {
                             }
                         });
                         ui.separator();
-                        egui::ScrollArea::vertical()
-                            .max_height(240.0)
-                            .show(ui, |ui| {
-                                for row in task_rows {
-                                    ui.label(row);
-                                }
-                            });
+                        egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+                            for row in task_rows {
+                                ui.label(row);
+                            }
+                        });
                     });
                 if start {
                     self.apply_action(AppAction::StartQueue);
@@ -577,9 +565,7 @@ impl RustCatchDesktopApp {
                     .resizable(false)
                     .default_width(460.0)
                     .show(ctx, |ui| {
-                        ui.label(
-                            "四步站点抓取向导状态：视图模型已就绪，实际抓取规则仍按 P5-T02 补齐。",
-                        );
+                        ui.label("站点抓取向导：本期未接入命令总线，暂不可用。");
                         if ui.button("返回").clicked() {
                             close = true;
                         }
@@ -589,7 +575,7 @@ impl RustCatchDesktopApp {
                 }
             }
             UiDialog::TaskLog => {
-                let logs = self.log_lines.clone();
+                let logs = crate::core::lock_core(&self.core).log_lines.clone();
                 let mut clear = false;
                 let mut close = false;
                 egui::Window::new("任务日志 (Task Log)")
@@ -618,10 +604,7 @@ impl RustCatchDesktopApp {
                                 };
                                 ui.colored_label(
                                     color,
-                                    format!(
-                                        "[{}] [{:?}] [{}] {}",
-                                        line.time, line.level, line.task_id, line.message
-                                    ),
+                                    format!("[{}] [{:?}] [{}] {}", line.time, line.level, line.task_id, line.message),
                                 );
                             }
                         });
@@ -641,10 +624,7 @@ impl RustCatchDesktopApp {
                     .default_width(420.0)
                     .show(ctx, |ui| {
                         ui.heading("RustCatch Download Manager");
-                        ui.label("Rust + egui/eframe 下载管理器原型");
-                        ui.label(
-                            "编译与测试由 GitHub Actions 执行；GUI 真机行为仍按 needs_env 记录。",
-                        );
+                        ui.label("Rust + egui/eframe 下载管理器；CLI 用法见 docs/CLI.md。");
                         if ui.button("关闭").clicked() {
                             close = true;
                         }

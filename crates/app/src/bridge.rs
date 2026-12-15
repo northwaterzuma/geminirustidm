@@ -6,19 +6,14 @@
 use crate::task_coordinator::TaskCoordinator;
 use mdm_ipc::*;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::Arc;
 use std::time::Duration;
 
-pub const BRIDGE_HANDLE_TIMEOUT: Duration = Duration::from_secs(15);
-
-/// Job queued from a bridge connection thread to the UI thread.
-pub struct BridgeJob {
-    pub envelope: BridgeEnvelope,
-    pub reply: tokio::sync::oneshot::Sender<BrowserBridgeResponse>,
-}
+/// Executes one authenticated envelope (on a blocking thread) and returns the reply.
+/// The handler owns the core state lock; bridge connections never touch the UI thread.
+pub type BridgeHandler = Arc<dyn Fn(BridgeEnvelope) -> BrowserBridgeResponse + Send + Sync>;
 
 pub struct BridgeRuntime {
-    pub jobs: Receiver<BridgeJob>,
     pub endpoint: String,
     pub token_path: PathBuf,
 }
@@ -94,16 +89,19 @@ fn write_token_file(token_path: &Path, token: &str) -> Result<(), String> {
 }
 
 /// Starts the bridge server for the default per-user endpoint.
-pub fn start_bridge_server() -> Result<BridgeRuntime, String> {
-    start_bridge_server_at(&bridge_endpoint(), &bridge_token_path())
+pub fn start_bridge_server_with_handler(handler: BridgeHandler) -> Result<BridgeRuntime, String> {
+    start_bridge_server_at(&bridge_endpoint(), &bridge_token_path(), handler)
 }
 
 /// Starts the bridge server at explicit paths (also used by tests).
-pub fn start_bridge_server_at(endpoint: &str, token_path: &Path) -> Result<BridgeRuntime, String> {
+pub fn start_bridge_server_at(
+    endpoint: &str,
+    token_path: &Path,
+    handler: BridgeHandler,
+) -> Result<BridgeRuntime, String> {
     let token = generate_token();
     write_token_file(token_path, &token)?;
 
-    let (job_tx, job_rx) = channel::<BridgeJob>();
     let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<(), String>>(1);
     let endpoint_owned = endpoint.to_string();
     let token_owned = token.clone();
@@ -122,9 +120,9 @@ pub fn start_bridge_server_at(endpoint: &str, token_path: &Path) -> Result<Bridg
             };
             rt.block_on(async move {
                 #[cfg(windows)]
-                serve_named_pipe(&endpoint_owned, token_owned, job_tx, ready_tx).await;
+                serve_named_pipe(&endpoint_owned, token_owned, handler, ready_tx).await;
                 #[cfg(unix)]
-                serve_unix_socket(&endpoint_owned, token_owned, job_tx, ready_tx).await;
+                serve_unix_socket(&endpoint_owned, token_owned, handler, ready_tx).await;
             });
         })
         .map_err(|err| format!("启动桥接线程失败: {}", err))?;
@@ -137,7 +135,6 @@ pub fn start_bridge_server_at(endpoint: &str, token_path: &Path) -> Result<Bridg
     }
 
     Ok(BridgeRuntime {
-        jobs: job_rx,
         endpoint: endpoint.to_string(),
         token_path: token_path.to_path_buf(),
     })
@@ -147,7 +144,7 @@ pub fn start_bridge_server_at(endpoint: &str, token_path: &Path) -> Result<Bridg
 async fn serve_named_pipe(
     endpoint: &str,
     token: String,
-    job_tx: Sender<BridgeJob>,
+    handler: BridgeHandler,
     ready: std::sync::mpsc::SyncSender<Result<(), String>>,
 ) {
     use tokio::net::windows::named_pipe::ServerOptions;
@@ -169,9 +166,9 @@ async fn serve_named_pipe(
             Err(_) => break,
         }
         let token = token.clone();
-        let job_tx = job_tx.clone();
+        let handler = Arc::clone(&handler);
         tokio::spawn(async move {
-            handle_connection(connected, token, job_tx).await;
+            handle_connection(connected, token, handler).await;
         });
     }
 }
@@ -180,7 +177,7 @@ async fn serve_named_pipe(
 async fn serve_unix_socket(
     endpoint: &str,
     token: String,
-    job_tx: Sender<BridgeJob>,
+    handler: BridgeHandler,
     ready: std::sync::mpsc::SyncSender<Result<(), String>>,
 ) {
     use std::os::unix::fs::PermissionsExt;
@@ -201,9 +198,9 @@ async fn serve_unix_socket(
         match listener.accept().await {
             Ok((stream, _)) => {
                 let token = token.clone();
-                let job_tx = job_tx.clone();
+                let handler = Arc::clone(&handler);
                 tokio::spawn(async move {
-                    handle_connection(stream, token, job_tx).await;
+                    handle_connection(stream, token, handler).await;
                 });
             }
             Err(_) => break,
@@ -211,7 +208,7 @@ async fn serve_unix_socket(
     }
 }
 
-async fn handle_connection<S>(mut stream: S, token: String, job_tx: Sender<BridgeJob>)
+async fn handle_connection<S>(mut stream: S, token: String, handler: BridgeHandler)
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
@@ -269,30 +266,13 @@ where
         return;
     }
     let request_id = envelope.request.request_id.clone();
-    let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
-    if job_tx
-        .send(BridgeJob {
-            envelope,
-            reply: reply_tx,
-        })
-        .is_err()
-    {
-        let resp = BrowserBridgeResponse::error(
+    let handler_for_job = Arc::clone(&handler);
+    let resp = match tokio::task::spawn_blocking(move || handler_for_job(envelope)).await {
+        Ok(resp) => resp,
+        Err(_) => BrowserBridgeResponse::error(
             request_id,
             ErrorCode::InternalError,
-            "desktop app is not accepting bridge requests",
-            true,
-            None,
-        );
-        let _ = write_bridge_response(&mut stream, &resp).await;
-        return;
-    }
-    let resp = match tokio::time::timeout(BRIDGE_HANDLE_TIMEOUT, reply_rx).await {
-        Ok(Ok(resp)) => resp,
-        _ => BrowserBridgeResponse::error(
-            request_id,
-            ErrorCode::InternalError,
-            "desktop app did not answer the bridge request in time",
+            "desktop app bridge handler panicked",
             true,
             None,
         ),
@@ -834,12 +814,32 @@ mod tests {
                 PathBuf::from(format!("/tmp/rc-{}.token", unique)),
             )
         };
-        let runtime = start_bridge_server_at(&endpoint, &token_path).expect("bridge starts");
+        let seen: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen_for_handler = Arc::clone(&seen);
+        let handler: BridgeHandler = Arc::new(move |env: BridgeEnvelope| {
+            seen_for_handler
+                .lock()
+                .unwrap()
+                .push(env.request.request_id.clone());
+            BrowserBridgeResponse {
+                version: 1,
+                request_id: env.request.request_id.clone(),
+                status: ResponseStatus::Ok,
+                task_id: None,
+                task_state: None,
+                revision: None,
+                durable: Some(true),
+                handoff_token: None,
+                expires_at: None,
+                data: None,
+                error: None,
+            }
+        });
+        let runtime = start_bridge_server_at(&endpoint, &token_path, handler).expect("bridge starts");
         let token = std::fs::read_to_string(&token_path).unwrap();
 
-        // Bad token is rejected before any job is queued.
-        let bad_env = envelope("inst-9", "handoff.status", "bad-1", "", json!({}));
-        let mut bad_env = bad_env;
+        // Bad token is rejected before the handler is invoked.
+        let mut bad_env = envelope("inst-9", "handoff.status", "bad-1", "", json!({}));
         bad_env.token = "wrong".to_string();
         let bad_resp = std::thread::spawn({
             let endpoint = runtime.endpoint.clone();
@@ -848,35 +848,20 @@ mod tests {
         .join()
         .expect("client thread");
         assert_eq!(bad_resp.error.unwrap().code, ErrorCode::PermissionDenied);
-        assert!(runtime.jobs.try_recv().is_err());
+        assert!(seen.lock().unwrap().is_empty());
 
-        // Valid token reaches the desktop job queue and gets the reply back.
+        // Valid token reaches the handler and gets the reply back.
         let mut good_env = envelope("inst-9", "handoff.status", "ok-1", "", json!({}));
         good_env.token = token.trim().to_string();
-        let client = std::thread::spawn({
+        let resp = std::thread::spawn({
             let endpoint = runtime.endpoint.clone();
             move || blocking_round_trip(&endpoint, &good_env)
-        });
-        let job = runtime
-            .jobs
-            .recv_timeout(Duration::from_secs(5))
-            .expect("job forwarded");
-        assert_eq!(job.envelope.request.request_id, "ok-1");
-        let _ = job.reply.send(BrowserBridgeResponse {
-            version: 1,
-            request_id: "ok-1".to_string(),
-            status: ResponseStatus::Ok,
-            task_id: None,
-            task_state: None,
-            revision: None,
-            durable: Some(true),
-            handoff_token: None,
-            expires_at: None,
-            data: None,
-            error: None,
-        });
-        let resp = client.join().expect("client thread");
+        })
+        .join()
+        .expect("client thread");
         assert_eq!(resp.status, ResponseStatus::Ok);
+        assert_eq!(resp.request_id, "ok-1");
+        assert_eq!(seen.lock().unwrap().as_slice(), ["ok-1"]);
         let _ = std::fs::remove_file(&token_path);
         #[cfg(unix)]
         let _ = std::fs::remove_file(&runtime.endpoint);

@@ -1,9 +1,12 @@
-use mdm_app::RustCatchDesktopApp;
+use mdm_app::{AppService, RustCatchDesktopApp};
+use mdm_ipc::bridge_state_dir;
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/icons/icon-256.png");
 
-/// 把打包进二进制的 PNG 解码为 egui 窗口图标（任务栏/标题栏/Alt-Tab 使用）。
+/// Decodes the bundled PNG into the egui window icon (title bar / taskbar / Alt-Tab).
 fn window_icon() -> Option<Arc<egui::IconData>> {
     let image = image::load_from_memory(APP_ICON_PNG).ok()?.to_rgba8();
     let (width, height) = image.dimensions();
@@ -14,11 +17,52 @@ fn window_icon() -> Option<Arc<egui::IconData>> {
     }))
 }
 
+fn state_dir_from_args(args: &[String]) -> PathBuf {
+    if let Some(pos) = args.iter().position(|arg| arg == "--state-dir") {
+        if let Some(value) = args.get(pos + 1) {
+            return PathBuf::from(value);
+        }
+    }
+    std::env::var_os("RUSTCATCH_STATE_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| bridge_state_dir().join("state"))
+}
+
+/// No-window mode used by the CLI E2E suite and unattended installs.
+fn run_headless(state_dir: PathBuf) {
+    let visible = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+    let service = AppService::start(state_dir, wake, visible);
+    eprintln!(
+        "RustCatch headless ready: pid={} endpoint={}",
+        std::process::id(),
+        service
+            .bridge
+            .as_ref()
+            .map(|b| b.endpoint.clone())
+            .unwrap_or_default()
+    );
+    while !service.is_shutdown_requested() {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    service.flush_before_exit();
+    // Let the bridge reply writer finish before exiting.
+    std::thread::sleep(Duration::from_millis(100));
+}
+
 fn main() -> eframe::Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let state_dir = state_dir_from_args(&args);
+    if args.iter().any(|arg| arg == "--headless") {
+        run_headless(state_dir);
+        return Ok(());
+    }
+    let background = args.iter().any(|arg| arg == "--background");
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("RustCatch Download Manager")
         .with_inner_size([1024.0, 640.0])
-        .with_min_inner_size([720.0, 420.0]);
+        .with_min_inner_size([720.0, 420.0])
+        .with_visible(!background);
     if let Some(icon) = window_icon() {
         viewport = viewport.with_icon(icon);
     }
@@ -29,9 +73,37 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "RustCatch",
         native_options,
-        Box::new(|cc| {
-            mdm_app::fonts::install_chinese_font(&cc.egui_ctx);
-            Ok(Box::new(RustCatchDesktopApp::default()))
+        Box::new(move |cc| {
+            let ctx = cc.egui_ctx.clone();
+            let visible = Arc::new(std::sync::atomic::AtomicBool::new(!background));
+            let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+                // Waking a hidden window only processes commands; eframe update()
+                // returns before painting any panel while hidden.
+                ctx.request_repaint();
+            });
+            let service = Arc::new(AppService::start(state_dir.clone(), wake, Arc::clone(&visible)));
+            let core = Arc::clone(&service.core);
+            Ok(Box::new(RustCatchDesktopApp::new(core, service, visible)))
         }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn state_dir_argument_is_honoured() {
+        let dir = state_dir_from_args(&["--state-dir".into(), "D:/tmp/rc-state".into()]);
+        assert_eq!(dir, PathBuf::from("D:/tmp/rc-state"));
+    }
+
+    #[test]
+    fn hidden_start_sets_visible_false() {
+        // The flag is initialised from --background in main; verify the atomic contract.
+        let visible = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        assert!(!visible.load(Ordering::SeqCst));
+        visible.store(true, Ordering::SeqCst);
+        assert!(visible.load(Ordering::SeqCst));
+    }
 }

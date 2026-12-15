@@ -3,6 +3,11 @@ use mdm_app::{
     task_matches_category,
 };
 use mdm_ipc::{ErrorCode, ErrorDetail, TaskState};
+use std::sync::MutexGuard;
+
+fn core(app: &RustCatchDesktopApp) -> MutexGuard<'_, mdm_app::AppCore> {
+    app.core.lock().unwrap()
+}
 
 #[test]
 fn add_url_prepares_download_info_for_youtube_and_creates_task() {
@@ -15,17 +20,14 @@ fn add_url_prepares_download_info_for_youtube_and_creates_task() {
 
     app.pending_start_now = false;
     assert!(app.confirm_pending_download());
-    assert_eq!(app.coordinator.tasks.len(), 1);
+    assert_eq!(core(&app).coordinator.tasks.len(), 1);
 
-    let task = app
-        .coordinator
-        .tasks
-        .values()
-        .next()
-        .expect("task must exist");
+    let c = core(&app);
+    let task = c.coordinator.tasks.values().next().expect("task must exist");
     assert_eq!(task.source_kind, "page_url");
     assert_eq!(task.state, TaskState::Queued);
     assert!(task.media_intent.is_some());
+    drop(c);
     assert_eq!(
         app.add_url_history,
         vec!["https://youtu.be/l7sCL3geF0U".to_string()]
@@ -39,7 +41,7 @@ fn empty_url_reports_error_and_does_not_create_task() {
 
     assert!(!app.prepare_add_url("   "));
     assert!(app.dialog_error.is_some());
-    assert!(app.coordinator.tasks.is_empty());
+    assert!(core(&app).coordinator.tasks.is_empty());
 }
 
 #[test]
@@ -60,18 +62,20 @@ fn worker_failure_marks_task_failed_and_writes_log() {
     assert!(app.prepare_add_url("https://youtu.be/l7sCL3geF0U"));
     assert!(app.confirm_pending_download());
 
-    let (task_id, attempt_id) = app
-        .coordinator
-        .tasks
-        .values()
-        .next()
-        .map(|task| {
-            (
-                task.task_id.clone(),
-                task.attempt_id.clone().expect("attempt id"),
-            )
-        })
-        .expect("task must exist");
+    let (task_id, attempt_id) = {
+        let c = core(&app);
+        c.coordinator
+            .tasks
+            .values()
+            .next()
+            .map(|task| {
+                (
+                    task.task_id.clone(),
+                    task.attempt_id.clone().expect("attempt id"),
+                )
+            })
+            .expect("task must exist")
+    };
 
     app.record_worker_event(WorkerEvent::Failed {
         task_id: task_id.clone(),
@@ -84,18 +88,11 @@ fn worker_failure_marks_task_failed_and_writes_log() {
         },
     });
 
-    let task = app
-        .coordinator
-        .tasks
-        .get(&task_id)
-        .expect("task must exist");
+    let c = core(&app);
+    let task = c.coordinator.tasks.get(&task_id).expect("task must exist");
     assert_eq!(task.state, TaskState::Failed);
     assert_eq!(task.error_code.as_deref(), Some("ToolUnavailable"));
-    assert!(
-        app.log_lines
-            .iter()
-            .any(|line| line.message.contains("组件未解析"))
-    );
+    assert!(c.log_lines.iter().any(|line| line.message.contains("组件未解析")));
 }
 
 #[test]
@@ -113,7 +110,8 @@ fn default_directory_is_downloads_and_prefills_download_info() {
 
     app.pending_start_now = false;
     assert!(app.confirm_pending_download());
-    let task = app.coordinator.tasks.values().next().expect("task exists");
+    let c = core(&app);
+    let task = c.coordinator.tasks.values().next().expect("task exists");
     assert_eq!(task.output.directory_ref.as_deref(), Some(dir.as_str()));
 }
 
@@ -123,19 +121,31 @@ fn category_filter_splits_finished_and_unfinished_tasks() {
     assert!(app.prepare_add_url("https://youtu.be/l7sCL3geF0U"));
     app.pending_start_now = false;
     assert!(app.confirm_pending_download());
-    let id = app.coordinator.tasks.keys().next().cloned().expect("task id");
+    let id = {
+        let c = core(&app);
+        c.coordinator.tasks.keys().next().cloned().expect("task id")
+    };
 
-    let all: Vec<&TaskRecord> = app.coordinator.tasks.values().collect();
+    let all: Vec<TaskRecord> = {
+        let c = core(&app);
+        c.coordinator.tasks.values().cloned().collect()
+    };
     assert_eq!(all.iter().filter(|t| task_matches_category(t, "所有下载 (All Downloads)")).count(), 1);
     assert_eq!(all.iter().filter(|t| task_matches_category(t, "未完成 (Unfinished)")).count(), 1);
     assert_eq!(all.iter().filter(|t| task_matches_category(t, "已完成 (Finished)")).count(), 0);
     assert_eq!(all.iter().filter(|t| task_matches_category(t, "视频 (Video)")).count(), 1);
     assert_eq!(all.iter().filter(|t| task_matches_category(t, "主队列 (Main Queue)")).count(), 1);
 
-    if let Some(task) = app.coordinator.tasks.get_mut(&id) {
-        task.state = TaskState::Completed;
+    {
+        let mut c = core(&app);
+        if let Some(task) = c.coordinator.tasks.get_mut(&id) {
+            task.state = TaskState::Completed;
+        }
     }
-    let all: Vec<&TaskRecord> = app.coordinator.tasks.values().collect();
+    let all: Vec<TaskRecord> = {
+        let c = core(&app);
+        c.coordinator.tasks.values().cloned().collect()
+    };
     assert_eq!(all.iter().filter(|t| task_matches_category(t, "已完成 (Finished)")).count(), 1);
     assert_eq!(all.iter().filter(|t| task_matches_category(t, "未完成 (Unfinished)")).count(), 0);
 }
