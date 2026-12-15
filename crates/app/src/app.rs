@@ -11,6 +11,11 @@ use std::time::Duration;
 
 impl eframe::App for RustCatchDesktopApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.pending_hide {
+            self.pending_hide = false;
+            // eframe reveals the viewport after its first frame; re-hide it here.
+            self.hide_window(ctx);
+        }
         let close_requested = ctx.input(|input| input.viewport().close_requested());
         if close_requested {
             if crate::core::lock_core(&self.core).settings.close_to_tray {
@@ -309,6 +314,7 @@ impl RustCatchDesktopApp {
             service.set_visible(false);
         }
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        crate::tray::set_window_visible(false);
         self.status_message = "已隐藏到托盘（CLI 仍可控制下载）".to_string();
     }
 
@@ -320,6 +326,7 @@ impl RustCatchDesktopApp {
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        crate::tray::set_window_visible(true);
     }
 
     fn flush_and_close(&mut self, ctx: &egui::Context) {

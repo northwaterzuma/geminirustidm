@@ -106,14 +106,28 @@ fn main() -> eframe::Result<()> {
                 let _ = mdm_app::tray::spawn(Box::new(move |event| {
                     match event {
                         mdm_app::tray::TrayEvent::Show => {
-                            mdm_app::core::lock_core(&tray_service.core).show_requested = true;
+                            mdm_app::tray::set_window_visible(true);
+                            tray_service.set_visible(true);
                         }
                         mdm_app::tray::TrayEvent::Quit => tray_service.request_shutdown(),
                     }
                     tray_wake();
                 }));
             }
-            Ok(Box::new(RustCatchDesktopApp::new(core, service, visible)))
+            if background {
+                let hide_service = Arc::clone(&service);
+                let hide_ctx = cc.egui_ctx.clone();
+                std::thread::spawn(move || {
+                    // eframe reveals the window after its first frame; hide it after that.
+                    std::thread::sleep(Duration::from_millis(700));
+                    mdm_app::tray::set_window_visible(false);
+                    hide_service.set_visible(false);
+                    hide_ctx.request_repaint();
+                });
+            }
+            let mut app = RustCatchDesktopApp::new(core, service, visible);
+            app.pending_hide = background;
+            Ok(Box::new(app))
         }),
     )
 }

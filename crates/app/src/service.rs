@@ -3,9 +3,9 @@
 
 use crate::bridge::{BridgeHandler, BridgeRuntime, start_bridge_server_with_handler};
 use crate::core::AppCore;
-use crate::runner::{WorkerEvent, spawn_worker};
+use crate::runner::spawn_worker;
 use crate::store::StateStore;
-use mdm_ipc::{BrowserBridgeResponse, ControlOp};
+use mdm_ipc::BrowserBridgeResponse;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -83,6 +83,7 @@ impl AppService {
         // Bridge requests execute on a blocking pool thread, never on the egui thread.
         let bridge_core = Arc::clone(&core);
         let shutdown_for_handler = Arc::clone(&shutdown);
+        let visible_for_handler = Arc::clone(&visible);
         let bridge_wake = Arc::clone(&wake);
         let handler: BridgeHandler = Arc::new(move |envelope| {
             let mut core = lock(&bridge_core);
@@ -90,9 +91,15 @@ impl AppService {
             let is_shutdown = core.shutdown_requested;
             let is_show = core.show_requested;
             if is_show {
+                // A hidden winit window may not deliver repaint events, so the
+                // bridge thread restores the Win32 window directly.
                 core.show_requested = false;
             }
             drop(core);
+            if is_show {
+                crate::tray::set_window_visible(true);
+                visible_for_handler.store(true, Ordering::SeqCst);
+            }
             if changed || is_show {
                 bridge_wake();
             }
@@ -173,7 +180,8 @@ pub fn unavailable_response(request_id: &str, message: impl Into<String>) -> Bro
 mod tests {
     use super::*;
     use crate::core::LogLevel;
-    use mdm_ipc::TaskState;
+    use mdm_ipc::{ControlOp, TaskState};
+    use crate::runner::WorkerEvent;
 
     #[test]
     fn progress_flush_is_throttled_and_state_changes_are_immediate() {

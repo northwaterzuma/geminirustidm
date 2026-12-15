@@ -109,6 +109,8 @@ pub struct RustCatchDesktopApp {
     /// Background service (worker events, bridge, throttled persistence). `None` in unit tests.
     pub service: Option<Arc<AppService>>,
     pub visible: Arc<AtomicBool>,
+    /// `--background`: hide again after eframe's first-frame reveal.
+    pub pending_hide: bool,
     // UI-only state:
     pub selected_category: String,
     pub selected_task_ids: Vec<String>,
@@ -138,6 +140,7 @@ impl RustCatchDesktopApp {
             core,
             service: Some(service),
             visible,
+            pending_hide: false,
             selected_category: "所有下载 (All Downloads)".to_string(),
             selected_task_ids: Vec::new(),
             add_url_input: String::new(),
@@ -487,6 +490,7 @@ impl Default for RustCatchDesktopApp {
             core,
             service: None,
             visible: Arc::new(AtomicBool::new(true)),
+            pending_hide: false,
             selected_category: "所有下载 (All Downloads)".to_string(),
             selected_task_ids: Vec::new(),
             add_url_input: String::new(),

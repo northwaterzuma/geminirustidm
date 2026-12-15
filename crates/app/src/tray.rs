@@ -12,6 +12,52 @@ pub fn spawn(_callback: Box<dyn Fn(TrayEvent) + Send + Sync>) -> Result<(), Stri
     Ok(())
 }
 
+#[cfg(not(windows))]
+pub fn set_window_visible(_visible: bool) {}
+
+#[cfg(windows)]
+/// Shows/hides the eframe main window by Win32 call. eframe reveals the viewport
+/// after its first frame, so viewport commands alone cannot keep --background hidden.
+pub fn set_window_visible(visible: bool) {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, TRUE};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, SW_HIDE,
+        SW_SHOW, ShowWindow,
+    };
+
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> i32 {
+        unsafe {
+        let target_pid = std::process::id();
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == target_pid {
+            let length = GetWindowTextLengthW(hwnd) as usize;
+            if length > 0 {
+                let mut buffer = vec![0u16; length + 1];
+                GetWindowTextW(hwnd, buffer.as_mut_ptr(), buffer.len() as i32);
+                let title = OsString::from_wide(&buffer).to_string_lossy().to_string();
+                if title.contains("RustCatch Download Manager") {
+                    let show = *(lparam as *const bool);
+                    ShowWindow(hwnd, if show { SW_SHOW } else { SW_HIDE });
+                    return 0;
+                }
+            }
+        }
+        TRUE
+        }
+    }
+
+    let flag = visible;
+    unsafe {
+        EnumWindows(
+            Some(enum_proc),
+            &flag as *const bool as isize as LPARAM,
+        );
+    }
+}
+
 #[cfg(windows)]
 mod imp {
     use super::TrayEvent;
