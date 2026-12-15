@@ -17,10 +17,131 @@ const KNOWN_REPLAYABLE_EXTENSIONS = [
 
 const tabNavEpoch = new Map(); // tabId -> nav_epoch integer
 
+// ---------------------------------------------------------------------------
+// Media request sniffer (IDM-style): captures HLS/DASH/media URLs + the
+// browser's request headers (Referer/User-Agent/Origin/Cookie) per tab so a
+// signed CDN playlist (e.g. xet.tech ?sign=&t=&us=) can be handed to the
+// desktop app with its full query string instead of the bare page URL.
+// ---------------------------------------------------------------------------
+const SNIFF_LIMIT_PER_TAB = 30;
+const SNIFF_URL_FILTER = { urls: ["http://*/*", "https://*/*"] };
+const sniffedMediaByTab = new Map(); // tabId -> [{ url, kind, referer, userAgent, origin, cookie, ts }]
+
+/** Classifies a network request as downloadable media, or null when irrelevant. */
+export function classifyMediaRequest(url, contentType) {
+  let pathname = "";
+  try {
+    pathname = new URL(url).pathname.toLowerCase();
+  } catch (_) {
+    return null;
+  }
+  const ct = String(contentType || "").toLowerCase();
+  if (pathname.endsWith(".m3u8") || pathname.endsWith(".m3u") || ct.includes("mpegurl")) return "hls";
+  if (pathname.endsWith(".mpd") || ct.includes("dash+xml")) return "dash";
+  // HLS/DASH segments are noise; the playlist itself is what we want.
+  if (pathname.endsWith(".ts") || pathname.endsWith(".m4s")) return null;
+  if (ct.startsWith("video/") || /\.(mp4|m4v|webm|mkv|mov|flv)$/.test(pathname)) return "video";
+  if (ct.startsWith("audio/") || /\.(m4a|mp3|aac|flac|opus)$/.test(pathname)) return "audio";
+  return null;
+}
+
+export function recordSniffedMedia(tabId, entry) {
+  if (!Number.isInteger(tabId) || tabId < 0) return;
+  let items = sniffedMediaByTab.get(tabId);
+  if (!items) {
+    items = [];
+    sniffedMediaByTab.set(tabId, items);
+  }
+  const existing = items.findIndex((it) => it.url === entry.url);
+  if (existing >= 0) items.splice(existing, 1);
+  items.push(entry);
+  if (items.length > SNIFF_LIMIT_PER_TAB) items.splice(0, items.length - SNIFF_LIMIT_PER_TAB);
+}
+
+/** Returns sniffed media for a tab, newest first. */
+export function getSniffedMedia(tabId) {
+  const items = sniffedMediaByTab.get(tabId);
+  return items ? items.slice().reverse() : [];
+}
+
+/** Picks the most useful candidate: HLS > DASH > video > audio. */
+export function pickBestSniffedMedia(items) {
+  if (!Array.isArray(items) || items.length === 0) return null;
+  for (const kind of ["hls", "dash", "video", "audio"]) {
+    const match = items.find((it) => it && it.kind === kind);
+    if (match) return match;
+  }
+  return items[0] || null;
+}
+
+chrome.webRequest.onSendHeaders.addListener(
+  (details) => {
+    if (details.tabId < 0) return;
+    const kind = classifyMediaRequest(details.url, "");
+    if (!kind) return;
+    const headers = {};
+    for (const header of details.requestHeaders || []) {
+      const name = String(header.name || "").toLowerCase();
+      if (name === "referer" || name === "user-agent" || name === "origin" || name === "cookie") {
+        headers[name] = String(header.value || "");
+      }
+    }
+    recordSniffedMedia(details.tabId, {
+      url: details.url,
+      kind,
+      referer: headers.referer || "",
+      userAgent: headers["user-agent"] || "",
+      origin: headers.origin || "",
+      cookie: headers.cookie || "",
+      ts: Number(details.timeStamp) || Date.now(),
+    });
+  },
+  SNIFF_URL_FILTER,
+  ["requestHeaders", "extraHeaders"],
+);
+
+chrome.webRequest.onHeadersReceived.addListener(
+  (details) => {
+    if (details.tabId < 0) return;
+    let contentType = "";
+    for (const header of details.responseHeaders || []) {
+      if (String(header.name || "").toLowerCase() === "content-type") {
+        contentType = String(header.value || "");
+      }
+    }
+    const kind = classifyMediaRequest(details.url, contentType);
+    if (!kind) return;
+    const items = sniffedMediaByTab.get(details.tabId) || [];
+    if (items.some((it) => it.url === details.url)) return;
+    recordSniffedMedia(details.tabId, {
+      url: details.url,
+      kind,
+      referer: details.initiator || "",
+      userAgent: "",
+      origin: details.initiator || "",
+      cookie: "",
+      ts: Number(details.timeStamp) || Date.now(),
+    });
+  },
+  SNIFF_URL_FILTER,
+  ["responseHeaders"],
+);
+
+chrome.tabs.onRemoved.addListener((tabId) => sniffedMediaByTab.delete(tabId));
+
 chrome.webNavigation.onCommitted.addListener((details) => {
   if (details.frameId === 0) {
     const prev = tabNavEpoch.get(details.tabId) || 0;
     tabNavEpoch.set(details.tabId, prev + 1);
+    // Drop entries from the previous document but keep media requested by the
+    // new document: onCommitted can be delivered after the page's first
+    // subresource requests (e.g. an inline fetch of the HLS playlist).
+    const items = sniffedMediaByTab.get(details.tabId);
+    if (!items) return;
+    const cutoff = Number(details.timeStamp) || Date.now();
+    const kept = items.filter((it) => it.ts >= cutoff);
+    if (kept.length > 0) sniffedMediaByTab.set(details.tabId, kept);
+    else sniffedMediaByTab.delete(details.tabId);
   }
 });
 
@@ -449,10 +570,41 @@ async function recordOutcome(result) {
   }
 }
 
-/** Floating-button flow: enqueue the current page URL directly in the desktop app. */
-export async function enqueueFloatingDownload(pageUrl, title) {
+/** Floating-button / popup flow: enqueue the sniffed media URL (or page URL fallback). */
+export async function enqueueFloatingDownload(pageUrl, title, tabId, explicitMediaUrl) {
   if (!/^https?:\/\//i.test(String(pageUrl || ""))) {
     return { ok: false, error: "仅支持 http/https 页面" };
+  }
+  const items = Number.isInteger(tabId) ? getSniffedMedia(tabId) : [];
+  let candidate = null;
+  if (explicitMediaUrl) {
+    candidate =
+      items.find((it) => it.url === explicitMediaUrl) || {
+        url: explicitMediaUrl,
+        kind: classifyMediaRequest(explicitMediaUrl, "") || "hls",
+        referer: "",
+        userAgent: "",
+        origin: "",
+        cookie: "",
+      };
+  } else {
+    candidate = pickBestSniffedMedia(items);
+  }
+  const payload = {
+    page_url: pageUrl,
+    file_name_hint: fileNameHintForPage(pageUrl, title),
+    media_intent: null,
+  };
+  if (candidate && /^https?:\/\//i.test(String(candidate.url || ""))) {
+    payload.media_url = candidate.url;
+    payload.media_kind = candidate.kind || "hls";
+    const headers = {};
+    if (candidate.referer) headers.referer = candidate.referer;
+    if (candidate.userAgent) headers.user_agent = candidate.userAgent;
+    if (candidate.origin) headers.origin = candidate.origin;
+    if (candidate.cookie) headers.cookie = candidate.cookie;
+    if (!candidate.referer) headers.referer = pageUrl;
+    if (Object.keys(headers).length > 0) payload.headers = headers;
   }
   const bridgeClient = getClient();
   try {
@@ -462,15 +614,11 @@ export async function enqueueFloatingDownload(pageUrl, title) {
       request_id: bridgeClient.nextRequestId("float"),
       idempotency_key: `floating:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`,
       op: "media.enqueue",
-      payload: {
-        page_url: pageUrl,
-        file_name_hint: fileNameHintForPage(pageUrl, title),
-        media_intent: null,
-      },
+      payload,
     });
     if (response && response.status === "accepted" && response.task_id) {
       await recordOutcome({ outcome: "floating_enqueued", taskId: response.task_id });
-      return { ok: true, taskId: response.task_id };
+      return { ok: true, taskId: response.task_id, usedSniffedMedia: Boolean(payload.media_url) };
     }
     const error = response?.error
       ? `${response.error.code}: ${response.error.message}`
@@ -553,7 +701,51 @@ async function buildStatus() {
   return status;
 }
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+/**
+ * Resolves the tab the popup is asking about. When the active tab is not a web
+ * page (popup opened as a tab, chrome://, new tab), falls back to the most
+ * recently sniffed http(s) tab so the media list is still usable.
+ */
+async function resolveSniffedMedia(message) {
+  let tabId = Number.isInteger(message.tabId) ? message.tabId : null;
+  let tab = null;
+  if (tabId !== null) {
+    tab = await chrome.tabs.get(tabId).catch(() => null);
+  } else {
+    const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
+    tab = active || null;
+    tabId = tab?.id ?? null;
+  }
+  let items = getSniffedMedia(tabId);
+  const tabIsWebPage = /^https?:/i.test(tab?.url || "");
+  if (!tabIsWebPage) {
+    let bestTabId = null;
+    let bestTs = -1;
+    for (const [id, list] of sniffedMediaByTab) {
+      const last = list.length ? list[list.length - 1] : null;
+      if (last && last.ts > bestTs) {
+        bestTs = last.ts;
+        bestTabId = id;
+      }
+    }
+    if (bestTabId !== null) {
+      const bestTab = await chrome.tabs.get(bestTabId).catch(() => null);
+      if (bestTab && /^https?:/i.test(bestTab.url || "")) {
+        tabId = bestTabId;
+        tab = bestTab;
+        items = getSniffedMedia(tabId);
+      }
+    }
+  }
+  return {
+    tabId,
+    pageUrl: message.pageUrl || tab?.url || "",
+    title: tab?.title || "",
+    items,
+  };
+}
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type === "rustcatch.status") {
     buildStatus()
       .then(sendResponse)
@@ -568,7 +760,21 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true;
   }
   if (message?.type === "rustcatch.floating_download") {
-    enqueueFloatingDownload(message.pageUrl, message.title)
+    const tabId = Number.isInteger(message.tabId) ? message.tabId : sender?.tab?.id;
+    enqueueFloatingDownload(message.pageUrl, message.title, tabId, message.mediaUrl || null)
+      .then(sendResponse)
+      .catch((err) => sendResponse({ ok: false, error: String(err?.message || err) }));
+    return true;
+  }
+  if (message?.type === "rustcatch.sniffed_media") {
+    resolveSniffedMedia(message)
+      .then(sendResponse)
+      .catch((err) => sendResponse({ items: [], error: String(err?.message || err) }));
+    return true;
+  }
+  if (message?.type === "rustcatch.download_sniffed_media") {
+    const tabId = Number.isInteger(message.tabId) ? message.tabId : sender?.tab?.id;
+    enqueueFloatingDownload(message.pageUrl, message.title, tabId, message.mediaUrl || null)
       .then(sendResponse)
       .catch((err) => sendResponse({ ok: false, error: String(err?.message || err) }));
     return true;

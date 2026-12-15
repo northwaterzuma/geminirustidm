@@ -88,6 +88,17 @@ fn test_fresh_cookies_is_actionable_not_network() {
 }
 
 #[test]
+fn test_plain_403_is_not_retryable_network_error() {
+    // Bare xet.tech HLS URL without its signed query string returns 403.
+    let stderr = "ERROR: [generic] playlist_eof: Unable to download webpage: HTTP Error 403: Forbidden (caused by <HTTPError 403: Forbidden>)";
+    let (category, detail) = classify_ytdlp_stderr(stderr);
+    assert_eq!(category, YtDlpErrorCategory::AuthRejected);
+    assert!(!detail.retryable, "403 must not be retried as a network error");
+    assert!(detail.message.contains("签名参数"), "message={}", detail.message);
+    assert!(detail.message.contains("403"), "message={}", detail.message);
+}
+
+#[test]
 fn test_only_network_and_rate_limited_are_retryable() {
     for (msg, retryable) in [
         ("HTTP Error 429: Too Many Requests", true),

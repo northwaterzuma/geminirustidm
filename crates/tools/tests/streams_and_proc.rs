@@ -103,6 +103,7 @@ fn test_ytdlp_command_uses_locked_paths_and_no_shell_injection() {
         "%(id)s.%(ext)s",
         "https://www.youtube.com/watch?v=abc123",
         99, // clamp to <=8
+        None,
     )
     .unwrap();
     assert!(spec.executable.ends_with("yt-dlp.exe"));
@@ -144,6 +145,7 @@ fn test_ytdlp_command_passes_plugin_dirs_when_plugins_exist() {
         "%(id)s.%(ext)s",
         "https://www.douyin.com/video/7716620945615539497",
         4,
+        None,
     )
     .unwrap();
     let flag = spec
@@ -168,9 +170,63 @@ fn test_ytdlp_command_passes_plugin_dirs_when_plugins_exist() {
         "%(id)s.%(ext)s",
         "https://www.youtube.com/watch?v=abc123",
         4,
+        None,
     )
     .unwrap();
     assert!(!spec_without.args.contains(&"--plugin-dirs".to_string()));
+}
+
+#[test]
+fn test_ytdlp_command_passes_browser_headers_and_sanitizes_values() {
+    let headers = mdm_tools::proc::RequestHeaders {
+        referer: Some("https://course.example.invalid/play".into()),
+        user_agent: Some("Mozilla/5.0 Test".into()),
+        origin: Some("https://course.example.invalid".into()),
+        cookie: Some("uid=abc; sid=xyz".into()),
+    };
+    let spec = build_ytdlp_command(
+        Path::new("yt-dlp.exe"),
+        Path::new("ffmpeg"),
+        Path::new("deno.exe"),
+        "",
+        "bv*+ba/b",
+        "%(id)s.%(ext)s",
+        "https://cdn.example.invalid/playlist.m3u8?t=1",
+        4,
+        Some(&headers),
+    )
+    .unwrap();
+    let flag_value = |flag: &str| -> String {
+        let idx = spec.args.iter().position(|a| a == flag).expect(flag);
+        spec.args[idx + 1].clone()
+    };
+    assert_eq!(flag_value("--referer"), "https://course.example.invalid/play");
+    assert_eq!(flag_value("--user-agent"), "Mozilla/5.0 Test");
+    assert!(spec.args.contains(&"Origin: https://course.example.invalid".to_string()));
+    assert!(spec.args.contains(&"Cookie: uid=abc; sid=xyz".to_string()));
+
+    // Header injection attempts and non-http referers are dropped, not passed through.
+    let bad = mdm_tools::proc::RequestHeaders {
+        referer: Some("file:///etc/passwd".into()),
+        user_agent: Some("UA\r\nX-Injected: 1".into()),
+        origin: Some("-flag".into()),
+        cookie: Some("a=b\n--exec rm".into()),
+    };
+    let spec_bad = build_ytdlp_command(
+        Path::new("yt-dlp.exe"),
+        Path::new("ffmpeg"),
+        Path::new("deno.exe"),
+        "",
+        "bv*+ba/b",
+        "%(id)s.%(ext)s",
+        "https://cdn.example.invalid/playlist.m3u8",
+        4,
+        Some(&bad),
+    )
+    .unwrap();
+    assert!(!spec_bad.args.iter().any(|a| a == "--referer"));
+    assert!(!spec_bad.args.iter().any(|a| a == "--user-agent"));
+    assert!(!spec_bad.args.iter().any(|a| a.contains("Injected") || a.contains("--exec")));
 }
 
 #[test]
@@ -190,6 +246,7 @@ fn test_ytdlp_command_rejects_unsafe_page_url() {
             "%(id)s",
             bad,
             4,
+            None,
         );
         assert!(r.is_err(), "must reject unsafe URL {}", bad);
     }

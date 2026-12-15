@@ -89,6 +89,10 @@ pub fn classify_ytdlp_stderr(stderr: &str) -> (YtDlpErrorCategory, ErrorDetail) 
         YtDlpErrorCategory::AuthRejected
     } else if lower.contains("fresh cookies") || lower.contains("cookies are needed") || lower.contains("cookies are required") || lower.contains("use --cookies") || lower.contains("cookies-from-browser") || lower.contains("login required") {
         YtDlpErrorCategory::CookiesRequired
+    } else if lower.contains("http error 403") || lower.contains("403: forbidden") || lower.contains("403 forbidden") {
+        // Signed CDN URLs (e.g. HLS playlists with ?t=&sign=) answer 403 when
+        // parameters are missing/expired. Retrying the same URL cannot help.
+        YtDlpErrorCategory::AuthRejected
     } else if lower.contains("private video") || lower.contains("members-only") || lower.contains("sign in to view") || lower.contains("age-restricted") {
         YtDlpErrorCategory::AuthRequired
     } else if lower.contains("requested format is not available") || lower.contains("format not found") {
@@ -118,6 +122,10 @@ pub fn classify_ytdlp_stderr(stderr: &str) -> (YtDlpErrorCategory, ErrorDetail) 
         (YtDlpErrorCategory::CookiesRequired, None) => {
             "站点要求有效的浏览器 Cookie 或请求签名。请先在浏览器中打开该站点并保持登录，或更新 yt-dlp 组件后重试".to_string()
         }
+        (YtDlpErrorCategory::AuthRejected, Some(summary)) if summary.contains("403") => format!(
+            "站点拒绝访问（HTTP 403）：链接可能缺少签名参数或已过期。请从浏览器重新抓取完整地址（含 ? 后的全部参数），或用扩展的资源嗅探直接发送到 RustCatch：{}",
+            summary
+        ),
         (category, Some(summary)) => {
             format!("Media pipeline classified error as {:?}: {}", category, summary)
         }

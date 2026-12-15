@@ -28,12 +28,44 @@ pub struct BridgeOutcome {
     pub response: BrowserBridgeResponse,
     /// Task id that was committed and must now be resumed + handed to the worker.
     pub start_task_id: Option<String>,
+    /// Browser request headers captured for a sniffed media URL (Referer/UA/Cookie).
+    pub request_headers: Option<mdm_tools::RequestHeaders>,
 }
 
 fn error_outcome(request_id: &str, code: ErrorCode, message: impl Into<String>) -> BridgeOutcome {
     BridgeOutcome {
         response: BrowserBridgeResponse::error(request_id, code, message, false, None),
         start_task_id: None,
+        request_headers: None,
+    }
+}
+
+fn is_safe_http_url(url: &str) -> bool {
+    !url.starts_with('-')
+        && (url.starts_with("https://") || url.starts_with("http://"))
+        && !url.chars().any(|c| c == '\r' || c == '\n' || c == '\0')
+}
+
+/// Reads the optional `headers` object sent by the extension for a sniffed media
+/// request. Values are trimmed, control characters rejected and lengths capped.
+fn parse_bridge_request_headers(value: &serde_json::Value) -> mdm_tools::RequestHeaders {
+    let read = |key: &str, max_chars: usize| -> Option<String> {
+        value[key]
+            .as_str()
+            .map(str::trim)
+            .filter(|v| {
+                !v.is_empty()
+                    && !v
+                        .chars()
+                        .any(|c| c == '\r' || c == '\n' || c == '\0')
+            })
+            .map(|v| v.chars().take(max_chars).collect::<String>())
+    };
+    mdm_tools::RequestHeaders {
+        referer: read("referer", 2048),
+        user_agent: read("user_agent", 512),
+        origin: read("origin", 512),
+        cookie: read("cookie", 8192),
     }
 }
 
@@ -362,6 +394,7 @@ pub fn process_bridge_envelope(
             BridgeOutcome {
                 response,
                 start_task_id: None,
+                request_headers: None,
             }
         }
         "handoff.commit" => {
@@ -397,6 +430,7 @@ pub fn process_bridge_envelope(
             BridgeOutcome {
                 response,
                 start_task_id,
+                request_headers: None,
             }
         }
         "handoff.abort" => {
@@ -419,35 +453,68 @@ pub fn process_bridge_envelope(
             BridgeOutcome {
                 response,
                 start_task_id: None,
+                request_headers: None,
             }
         }
         "media.enqueue" => {
-            // Floating-button / page-level download request: create a page_url task
-            // directly and let the UI thread resume + start the worker.
+            // Floating-button / popup / page-level download request. When the
+            // extension sniffed the real media request (e.g. a signed HLS
+            // playlist) the payload carries `media_url` plus the browser's
+            // request headers; otherwise fall back to letting yt-dlp resolve
+            // the page URL.
             let page_url = req.payload["page_url"]
                 .as_str()
                 .unwrap_or_default()
                 .trim()
                 .to_string();
-            if page_url.starts_with('-')
-                || !(page_url.starts_with("https://") || page_url.starts_with("http://"))
-            {
+            if !is_safe_http_url(&page_url) {
                 return error_outcome(
                     &req.request_id,
                     ErrorCode::InvalidRequest,
                     "media.enqueue requires an http(s) page_url",
                 );
             }
+            let media_url = req.payload["media_url"]
+                .as_str()
+                .map(str::trim)
+                .filter(|url| !url.is_empty())
+                .map(str::to_string);
+            if let Some(url) = &media_url {
+                if !is_safe_http_url(url) {
+                    return error_outcome(
+                        &req.request_id,
+                        ErrorCode::InvalidRequest,
+                        "media.enqueue media_url must be an http(s) URL",
+                    );
+                }
+            }
+            let media_kind = req.payload["media_kind"]
+                .as_str()
+                .unwrap_or("hls")
+                .to_ascii_lowercase();
+            let request_headers = parse_bridge_request_headers(&req.payload["headers"]);
             let file_name_hint = req.payload["file_name_hint"]
                 .as_str()
                 .map(str::trim)
                 .filter(|hint| !hint.is_empty())
                 .unwrap_or("rustcatch-video.mp4")
                 .to_string();
-            let source = SourceSpec::PageUrl {
-                url: page_url.clone(),
-                page_url: Some(page_url),
-                platform_media_id: None,
+            let source = match &media_url {
+                Some(url) if media_kind == "hls" => SourceSpec::Hls {
+                    url: url.clone(),
+                    page_url: page_url.clone(),
+                    candidate_id: "sniffed-hls".to_string(),
+                },
+                Some(url) => SourceSpec::CapturedFile {
+                    url: url.clone(),
+                    page_url: page_url.clone(),
+                    candidate_id: format!("sniffed-{}", media_kind),
+                },
+                None => SourceSpec::PageUrl {
+                    url: page_url.clone(),
+                    page_url: Some(page_url.clone()),
+                    platform_media_id: None,
+                },
             };
             let output = OutputPolicy {
                 directory_policy: DirectoryPolicy::CategoryDefault,
@@ -478,6 +545,11 @@ pub fn process_bridge_envelope(
             BridgeOutcome {
                 response,
                 start_task_id,
+                request_headers: if request_headers.is_empty() {
+                    None
+                } else {
+                    Some(request_headers)
+                },
             }
         }
         "handoff.status" => {
@@ -486,6 +558,7 @@ pub fn process_bridge_envelope(
             BridgeOutcome {
                 response,
                 start_task_id: None,
+                request_headers: None,
             }
         }
         other => error_outcome(
@@ -627,6 +700,70 @@ mod tests {
         );
         assert_eq!(bad.response.error.unwrap().code, ErrorCode::InvalidRequest);
         assert!(bad.start_task_id.is_none());
+    }
+
+    #[test]
+    fn bridge_media_enqueue_with_sniffed_hls_url_uses_media_source_and_headers() {
+        let mut coordinator = TaskCoordinator::new();
+        let signed = "https://encrypt-k-vod.xet.tech/522ff1e0vodcq1252524126/580629745001834832415418330/playlist_eof.m3u8?sign=abc&t=6b21e615&us=x&time=1797340501420&uuid=u_api_1";
+        let enqueue = process_bridge_envelope(
+            &mut coordinator,
+            "tester",
+            &envelope(
+                "inst-9",
+                "media.enqueue",
+                "e3",
+                "floating:3",
+                json!({
+                    "page_url": "https://abc.h5.xeknow.com/sl/xxxx",
+                    "media_url": signed,
+                    "media_kind": "hls",
+                    "file_name_hint": "聊聊可能出人意料的跨年行情.mp4",
+                    "headers": {
+                        "referer": "https://abc.h5.xeknow.com/sl/xxxx",
+                        "user_agent": "Mozilla/5.0 Test",
+                        "origin": "https://abc.h5.xeknow.com",
+                        "cookie": "uid=abc; sid=xyz"
+                    },
+                    "media_intent": null
+                }),
+            ),
+            1_800_000_000_000,
+        );
+        assert_eq!(
+            enqueue.response.status,
+            ResponseStatus::Accepted,
+            "enqueue={:?}",
+            enqueue.response.error
+        );
+        let task_id = enqueue.response.task_id.clone().expect("task id");
+        assert_eq!(enqueue.start_task_id.as_deref(), Some(task_id.as_str()));
+        let task = coordinator.tasks.get(&task_id).unwrap();
+        assert_eq!(task.source_kind, "hls");
+        assert_eq!(task.worker_source_url, signed);
+        // Signed query parameters are redacted from the user-facing display.
+        assert!(!task.source_display.contains("sign=abc"), "display={}", task.source_display);
+        assert!(task.source_display.contains("sign=REDACTED"), "display={}", task.source_display);
+        let headers = enqueue.request_headers.expect("headers forwarded to worker");
+        assert_eq!(headers.referer.as_deref(), Some("https://abc.h5.xeknow.com/sl/xxxx"));
+        assert_eq!(headers.user_agent.as_deref(), Some("Mozilla/5.0 Test"));
+        assert_eq!(headers.origin.as_deref(), Some("https://abc.h5.xeknow.com"));
+        assert_eq!(headers.cookie.as_deref(), Some("uid=abc; sid=xyz"));
+
+        // Unsafe media_url (file:// or flag-looking) is rejected.
+        let bad = process_bridge_envelope(
+            &mut coordinator,
+            "tester",
+            &envelope(
+                "inst-9",
+                "media.enqueue",
+                "e4",
+                "floating:4",
+                json!({"page_url": "https://a.example/", "media_url": "file:///etc/passwd"}),
+            ),
+            1_800_000_000_000,
+        );
+        assert_eq!(bad.response.error.unwrap().code, ErrorCode::InvalidRequest);
     }
 
     #[test]

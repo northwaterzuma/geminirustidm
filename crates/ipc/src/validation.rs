@@ -182,7 +182,7 @@ pub fn redact_sensitive_url(raw_url: &str) -> String {
     };
     let _ = parsed.set_username("");
     let _ = parsed.set_password(None);
-    let sensitive_keys = ["sig", "signature", "token", "expire", "key", "auth", "hdnea", "policy"];
+    let sensitive_keys = ["sig", "sign", "signature", "token", "expire", "key", "auth", "hdnea", "policy"];
     let pairs: Vec<(String, String)> = parsed
         .query_pairs()
         .map(|(k, v)| {

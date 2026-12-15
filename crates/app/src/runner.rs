@@ -1,6 +1,7 @@
 //! Background media worker. The egui thread never spawns or waits on processes.
 
 use mdm_ipc::{ErrorCode, ErrorDetail, MediaIntent, MediaKind};
+pub use mdm_tools::RequestHeaders;
 use mdm_tools::{
     ComponentLockManifest, build_ytdlp_command, classify_ytdlp_stderr,
     extract_weibo_visitor_target,
@@ -21,6 +22,8 @@ pub struct StartRequest {
     pub file_name_hint: String,
     pub output_dir: Option<String>,
     pub media_intent: Option<MediaIntent>,
+    /// Browser request headers captured for sniffed media URLs (Referer/UA/Cookie).
+    pub request_headers: RequestHeaders,
 }
 
 #[derive(Debug, Clone)]
@@ -233,26 +236,54 @@ fn finalize_output(
     ))
 }
 
-fn parse_downloaded_bytes(line: &str) -> Option<u64> {
-    let body = line.split_once("] ").map(|(_, rest)| rest).unwrap_or(line);
-    for token in body.split_whitespace() {
-        let lower = token.to_ascii_lowercase();
-        for (suffix, factor) in [
-            ("gib", 1024.0 * 1024.0 * 1024.0),
-            ("mib", 1024.0 * 1024.0),
-            ("kib", 1024.0),
-            ("gb", 1000.0 * 1000.0 * 1000.0),
-            ("mb", 1000.0 * 1000.0),
-            ("kb", 1000.0),
-        ] {
-            if let Some(number) = lower.strip_suffix(suffix) {
-                if let Ok(value) = number.parse::<f64>() {
-                    return Some((value * factor) as u64);
-                }
+fn parse_size_token(token: &str) -> Option<u64> {
+    let lower = token.to_ascii_lowercase();
+    for (suffix, factor) in [
+        ("gib", 1024.0 * 1024.0 * 1024.0),
+        ("mib", 1024.0 * 1024.0),
+        ("kib", 1024.0),
+        ("gb", 1000.0 * 1000.0 * 1000.0),
+        ("mb", 1000.0 * 1000.0),
+        ("kb", 1000.0),
+    ] {
+        if let Some(number) = lower.strip_suffix(suffix) {
+            if let Ok(value) = number.parse::<f64>() {
+                return Some((value * factor) as u64);
             }
         }
     }
     None
+}
+
+/// Parses yt-dlp `[download]` progress lines into downloaded bytes.
+/// HLS lines look like `[download]  75.4% of ~   2.51GiB at 38.82MiB/s ...`;
+/// the size after `of` is the *total*, so downloaded bytes = percentage * total.
+fn parse_downloaded_bytes(line: &str) -> Option<u64> {
+    let body = line.split_once("] ").map(|(_, rest)| rest).unwrap_or(line);
+    let tokens: Vec<&str> = body.split_whitespace().collect();
+    let percentage = tokens.iter().find_map(|token| {
+        token
+            .strip_suffix('%')
+            .and_then(|number| number.parse::<f64>().ok())
+    });
+    let total = tokens.iter().find_map(|token| parse_size_token(token));
+    match (percentage, total) {
+        (Some(pct), Some(total)) => Some(((total as f64) * pct.clamp(0.0, 100.0) / 100.0) as u64),
+        (None, Some(total)) => Some(total),
+        _ => None,
+    }
+}
+
+/// yt-dlp prints a deprecation notice when cookies are passed via `--add-header`;
+/// it is harmless and must not be logged as an error line.
+fn strip_deprecation_warnings(stderr: &str) -> String {
+    stderr
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("Deprecated Feature:"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string()
 }
 
 fn handle_request(request: StartRequest, event_tx: &Sender<WorkerEvent>) {
@@ -354,6 +385,11 @@ fn handle_request(request: StartRequest, event_tx: &Sender<WorkerEvent>) {
             &output_template(request, &out_dir),
             page_url,
             4,
+            if request.request_headers.is_empty() {
+                None
+            } else {
+                Some(&request.request_headers)
+            },
         )?;
         log(
             event_tx,
@@ -421,7 +457,7 @@ fn handle_request(request: StartRequest, event_tx: &Sender<WorkerEvent>) {
             retryable: false,
             retry_after_ms: None,
         })?;
-        let stderr_text = stderr_thread.join().unwrap_or_default();
+        let stderr_text = strip_deprecation_warnings(&stderr_thread.join().unwrap_or_default());
         if !stderr_text.trim().is_empty() {
             log(
                 event_tx,
@@ -525,6 +561,7 @@ mod tests {
             file_name_hint: "youtube_l7sCL3geF0U.mp4".to_string(),
             output_dir: None,
             media_intent: None,
+            request_headers: RequestHeaders::default(),
         });
 
         let mut failure = None;
@@ -564,6 +601,7 @@ mod tests {
             file_name_hint: "youtube_x.mp4".into(),
             output_dir: None,
             media_intent: None,
+            request_headers: RequestHeaders::default(),
         };
         assert_eq!(
             output_template(&request, &resolved),
@@ -572,6 +610,23 @@ mod tests {
                 root.join("Downloads").join("youtube_x").to_string_lossy()
             )
         );
+    }
+
+    #[test]
+    fn progress_line_reports_downloaded_bytes_not_total() {
+        // HLS progress line: 75.4% of ~2.51GiB => ~1.89GiB downloaded.
+        let line = "[download]  75.4% of ~   2.51GiB at   38.82MiB/s ETA 00:17 (frag 711/943)";
+        let bytes = parse_downloaded_bytes(line).expect("bytes");
+        let expected = (2.51 * 1024.0 * 1024.0 * 1024.0_f64 * 0.754) as u64;
+        let diff = bytes.abs_diff(expected);
+        assert!(diff < 1024 * 1024, "bytes={} expected≈{}", bytes, expected);
+        // Completed line still reports the full size.
+        assert_eq!(
+            parse_downloaded_bytes("[download] 100% of 62.58MiB in 00:00:14"),
+            Some((62.58 * 1024.0 * 1024.0) as u64)
+        );
+        // Speed tokens (MiB/s) are not mistaken for sizes.
+        assert_eq!(parse_downloaded_bytes("[download] Destination: out.mp4"), None);
     }
 
     #[test]

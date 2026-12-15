@@ -12,6 +12,45 @@ pub struct ControlledCommandSpec {
     pub clean_env: Vec<(String, String)>,
 }
 
+/// Optional HTTP request headers captured from the browser for the media
+/// request (Referer / User-Agent / Origin / Cookie). Passed to yt-dlp as
+/// `--referer`, `--user-agent` and `--add-header` so signed HLS playlists and
+/// their key/segment requests behave like the browser tab that played them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RequestHeaders {
+    pub referer: Option<String>,
+    pub user_agent: Option<String>,
+    pub origin: Option<String>,
+    pub cookie: Option<String>,
+}
+
+impl RequestHeaders {
+    pub fn is_empty(&self) -> bool {
+        self.referer.is_none()
+            && self.user_agent.is_none()
+            && self.origin.is_none()
+            && self.cookie.is_none()
+    }
+}
+
+fn usable_header_value(value: &str) -> Option<&str> {
+    let trimmed = value.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('-')
+        || trimmed
+            .chars()
+            .any(|c| c == '\r' || c == '\n' || c == '\0')
+    {
+        return None;
+    }
+    Some(trimmed)
+}
+
+fn usable_http_url(value: &str) -> Option<&str> {
+    usable_header_value(value)
+        .filter(|v| v.starts_with("http://") || v.starts_with("https://"))
+}
+
 /// Constructs a hardened `yt-dlp` argv invocation bound to a verified component set and local relay.
 pub fn build_ytdlp_command(
     ytdlp_bin: &Path,
@@ -22,6 +61,7 @@ pub fn build_ytdlp_command(
     output_template: &str,
     page_url: &str,
     fragment_concurrency: u8,
+    request_headers: Option<&RequestHeaders>,
 ) -> Result<ControlledCommandSpec, ErrorDetail> {
     if page_url.starts_with('-')
         || !(page_url.starts_with("https://") || page_url.starts_with("http://"))
@@ -59,6 +99,24 @@ pub fn build_ytdlp_command(
     if !local_relay_proxy_url.trim().is_empty() {
         args.push("--proxy".to_string());
         args.push(local_relay_proxy_url.to_string());
+    }
+    if let Some(headers) = request_headers {
+        if let Some(referer) = headers.referer.as_deref().and_then(usable_http_url) {
+            args.push("--referer".to_string());
+            args.push(referer.to_string());
+        }
+        if let Some(user_agent) = headers.user_agent.as_deref().and_then(usable_header_value) {
+            args.push("--user-agent".to_string());
+            args.push(user_agent.to_string());
+        }
+        if let Some(origin) = headers.origin.as_deref().and_then(usable_http_url) {
+            args.push("--add-header".to_string());
+            args.push(format!("Origin: {}", origin));
+        }
+        if let Some(cookie) = headers.cookie.as_deref().and_then(usable_header_value) {
+            args.push("--add-header".to_string());
+            args.push(format!("Cookie: {}", cookie));
+        }
     }
     args.extend([
         "--js-runtimes".to_string(),

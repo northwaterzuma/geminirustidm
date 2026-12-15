@@ -12,6 +12,16 @@
     .status.good { background: #dcfce7; }
     button { font-size: 12px; padding: 4px 10px; cursor: pointer; }
     .hint { font-size: 11px; color: #475569; margin-top: 8px; line-height: 1.5; }
+    h2 { font-size: 12px; margin: 12px 0 4px; color: #0f172a; }
+    #media-summary { font-size: 11px; color: #475569; margin-bottom: 4px; }
+    #media-list { max-height: 220px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+    .media-item { display: flex; align-items: center; gap: 6px; padding: 5px 6px; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 4px; }
+    .media-item .badge { flex: 0 0 auto; font-size: 10px; font-weight: 700; padding: 1px 5px; border-radius: 3px; background: #dbeafe; color: #1d4ed8; }
+    .media-item .badge.hls { background: #dcfce7; color: #15803d; }
+    .media-item .badge.video { background: #ede9fe; color: #6d28d9; }
+    .media-item .badge.audio { background: #fef3c7; color: #b45309; }
+    .media-item .media-url { flex: 1 1 auto; min-width: 0; font-size: 11px; color: #334155; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .media-item button { flex: 0 0 auto; }
   </style>
 </head>
 <body>
@@ -19,7 +29,10 @@
   <div class="status" id="bridge-status">正在检查 Native Host…</div>
   <button id="refresh">刷新 / 重连</button>
   <div class="hint" id="last-outcome"></div>
-  <div class="hint">支持自动接管的直链类型：zip/7z/rar/iso/exe/msi/pdf/mp4/mkv/webm/mp3/flac 等。接管前需先启动 rustcatch.exe。</div>
+  <h2>页面嗅探到的媒体资源</h2>
+  <div id="media-summary">正在扫描…</div>
+  <div id="media-list"></div>
+  <div class="hint">播放视频后这里会出现 m3u8/mpd/mp4 等资源；点「下载」会把完整地址（含签名参数）与 Referer/UA/Cookie 一起交给 RustCatch 桌面端。需先启动 rustcatch.exe。</div>
   <script src="popup.js"></script>
 </body>
 </html>

@@ -1,7 +1,7 @@
 //! IDM Classic Light UI View-Model and egui/eframe Window Bindings (UI-01 .. UI-12).
 
 use crate::bridge::{BridgeJob, process_bridge_envelope};
-use crate::runner::{StartRequest, WorkerEvent, WorkerHandle, spawn_worker};
+use crate::runner::{RequestHeaders, StartRequest, WorkerEvent, WorkerHandle, spawn_worker};
 use crate::task_coordinator::TaskCoordinator;
 use mdm_ipc::{
     CallerOriginKind, CallerScope, CapabilityScope, CollisionPolicy, ControlOp, DirectoryPolicy,
@@ -9,6 +9,7 @@ use mdm_ipc::{
     TaskSnapshot, TaskState, sanitize_file_name,
 };
 use mdm_tools::video::extract_youtube_identity;
+use std::collections::HashMap;
 use std::sync::mpsc::Receiver;
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
@@ -147,6 +148,8 @@ pub struct RustCatchDesktopApp {
     pub bridge_jobs: Option<Receiver<BridgeJob>>,
     /// Non-empty when the local bridge endpoint could not be started.
     pub bridge_error: Option<String>,
+    /// Browser request headers (Referer/UA/Cookie) captured for sniffed media tasks.
+    pub worker_headers: HashMap<String, RequestHeaders>,
 }
 
 impl Default for RustCatchDesktopApp {
@@ -181,6 +184,7 @@ impl Default for RustCatchDesktopApp {
             log_lines: Vec::new(),
             bridge_jobs,
             bridge_error,
+            worker_headers: HashMap::new(),
         }
     }
 }
@@ -314,6 +318,7 @@ impl RustCatchDesktopApp {
             file_name_hint: task.output.file_name_hint.clone(),
             output_dir: task.output.directory_ref.clone(),
             media_intent: task.media_intent.clone(),
+            request_headers: self.worker_headers.get(task_id).cloned().unwrap_or_default(),
         });
         self.push_log(LogLevel::Info, task_id, "已提交下载任务到后台 worker");
         true
@@ -361,6 +366,11 @@ impl RustCatchDesktopApp {
                 )
             };
             self.push_log(level, &task_label, summary);
+            if let (Some(task_id), Some(headers)) =
+                (outcome.start_task_id.as_ref(), outcome.request_headers.clone())
+            {
+                self.worker_headers.insert(task_id.clone(), headers);
+            }
             let _ = job.reply.send(outcome.response);
             if let Some(task_id) = outcome.start_task_id {
                 self.start_committed_task(&task_id);
