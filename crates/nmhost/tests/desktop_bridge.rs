@@ -87,15 +87,18 @@ fn unique(tag: &str) -> String {
 #[test]
 fn handoff_is_forwarded_to_desktop_coordinator_and_committed() {
     let name = unique("bridge-e2e");
-    let endpoint = if cfg!(windows) {
-        format!(r"\\.\pipe\{}", name)
+    let (endpoint, token_path) = if cfg!(windows) {
+        (
+            format!(r"\\.\pipe\{}", name),
+            std::env::temp_dir().join(format!("{}.token", name)),
+        )
     } else {
-        std::env::temp_dir()
-            .join(format!("{}.sock", name))
-            .to_string_lossy()
-            .to_string()
+        // Short unix socket paths: macOS sun_path is limited to 104 bytes.
+        (
+            format!("/tmp/{}.sock", name),
+            std::env::temp_dir().join(format!("{}.token", name)),
+        )
     };
-    let token_path = std::env::temp_dir().join(format!("{}.token", name));
     let runtime = start_bridge_server_at(&endpoint, &token_path).expect("bridge server starts");
 
     // Pump bridge jobs into a desktop-side coordinator, like the UI thread does.
@@ -199,6 +202,8 @@ fn handoff_is_forwarded_to_desktop_coordinator_and_committed() {
     assert_eq!(task.worker_source_url, "https://files.example.invalid/report.zip");
     assert_eq!(task.output.file_name_hint, "report.zip");
     let _ = std::fs::remove_file(&token_path);
+    #[cfg(unix)]
+    let _ = std::fs::remove_file(&endpoint);
 }
 
 #[test]
@@ -207,10 +212,7 @@ fn handoff_reports_tool_unavailable_when_desktop_is_not_running() {
     let endpoint = if cfg!(windows) {
         format!(r"\\.\pipe\{}", unique("missing-pipe"))
     } else {
-        std::env::temp_dir()
-            .join(format!("{}.sock", unique("missing-sock")))
-            .to_string_lossy()
-            .to_string()
+        format!("/tmp/{}.sock", unique("missing-sock"))
     };
     let mut session = NativeHostSession::new(vec![ORIGIN.to_string()], ORIGIN.to_string())
         .with_desktop_bridge(Box::new(LocalDesktopBridge {

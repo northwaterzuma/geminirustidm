@@ -579,16 +579,19 @@ mod tests {
 
     #[test]
     fn bridge_server_rejects_bad_token_and_forwards_valid_envelope() {
-        let unique = uuid::Uuid::new_v4();
-        let endpoint = if cfg!(windows) {
-            format!(r"\\.\pipe\rustcatch-test-{}", unique)
+        let unique = uuid::Uuid::new_v4().simple().to_string();
+        let (endpoint, token_path) = if cfg!(windows) {
+            (
+                format!(r"\\.\pipe\rustcatch-test-{}", unique),
+                std::env::temp_dir().join(format!("rustcatch-test-token-{}", unique)),
+            )
         } else {
-            std::env::temp_dir()
-                .join(format!("rustcatch-test-{}.sock", unique))
-                .to_string_lossy()
-                .to_string()
+            // Keep unix socket paths short: macOS sun_path is limited to 104 bytes.
+            (
+                format!("/tmp/rc-{}.sock", unique),
+                PathBuf::from(format!("/tmp/rc-{}.token", unique)),
+            )
         };
-        let token_path = std::env::temp_dir().join(format!("rustcatch-test-token-{}", unique));
         let runtime = start_bridge_server_at(&endpoint, &token_path).expect("bridge starts");
         let token = std::fs::read_to_string(&token_path).unwrap();
 
@@ -633,6 +636,8 @@ mod tests {
         let resp = client.join().expect("client thread");
         assert_eq!(resp.status, ResponseStatus::Ok);
         let _ = std::fs::remove_file(&token_path);
+        #[cfg(unix)]
+        let _ = std::fs::remove_file(&runtime.endpoint);
     }
 
     /// Minimal blocking client used by the bridge test (same wire format as nmhost).

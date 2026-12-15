@@ -41,7 +41,13 @@ pub fn bridge_state_dir() -> PathBuf {
                 return PathBuf::from(xdg).join("rustcatch");
             }
         }
-        std::env::temp_dir().join(format!("rustcatch-{}", current_uid_hint()))
+        // macOS temp_dir() lives under /var/folders/... which easily exceeds the
+        // 104-byte sun_path limit once the socket file name is appended.
+        #[cfg(target_os = "macos")]
+        let base = PathBuf::from("/tmp");
+        #[cfg(not(target_os = "macos"))]
+        let base = std::env::temp_dir();
+        base.join(format!("rustcatch-{}", current_uid_hint()))
     }
 }
 
