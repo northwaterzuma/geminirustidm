@@ -369,3 +369,41 @@ build --release 均完成。证据：GitHub Actions run 页面。上一个稳定
 - 已下载核对 zip：`extension/video.js` 6,103 B（含 `rustcatch-floating-bar-host` 与「下载视频」）、`extension/background.js` 20,157 B（含 `media.enqueue` 与 `rustcatch.floating_download`）、`popup.js` 2,185 B、`manifest.json` 1,547 B、`rustcatch.exe` 8,824,832 B（含 `media.enqueue`）、`rustcatch-nmhost.exe` 1,136,640 B（v0.1.9 为 1,136,128 B，已重编）；抖音签名插件仍在包内。
 - 证据：`evidence/RELEASE-v0.1.10-floating-button/RESULTS.md`。
 - 真机边界：悬浮按钮点击 → 桌面端实际落盘需用户换 v0.1.10 包、重载 `extension/` 后实测；按钮仅在顶层 frame 存在 `<video>` 时显示，视频在跨域 iframe 里的站点不会出现。
+
+## 嗅探带签名 HLS 媒体并透传浏览器请求头（2026-12-15）
+
+用户报小鹅通（xet.tech）视频页「地址嗅探到了，和 IDM 地址一样，但 IDM 能下，RustCatch 下载不动」。
+
+根因：
+
+- 桌面端拿到的是页面 URL 或裸 `playlist_eof.m3u8`（缺 `?sign=&t=&us=&time=&uuid=`）→ 站点 `403 missing parameter t` / `t info expired`；旧错误分类把 403 当 `Network` 可重试，界面只显示通用分类，表现为一直下载不动。
+- 旧扩展无媒体请求嗅探，只有直链接管 + 悬浮按钮（只发 `page_url`），无法把带签名完整 m3u8 与 Referer/UA/Cookie 交给桌面端。
+
+改动：
+
+- `crates/tools/src/proc.rs`：`RequestHeaders { referer, user_agent, origin, cookie }`；`build_ytdlp_command` 追加 `--referer` / `--user-agent` / `--add-header "Origin: …"` / `--add-header "Cookie: …"`，值清洗（空值/`-` 开头/`\r\n\0` 丢弃，URL 仅 http(s)）。
+- `crates/tools/src/ytdlp_errors.rs`：`HTTP Error 403` / `403: Forbidden` → `AuthRejected`（不重试），文案提示从浏览器重新抓取完整地址或用扩展嗅探。
+- `crates/ipc/src/validation.rs`：`redact_sensitive_url` 增加 `sign`（显示 `sign=REDACTED`，worker 仍用原始 URL）。
+- `crates/app/src/bridge.rs`：`media.enqueue` 支持 `media_url` / `media_kind` / `headers`，有 `media_url` 建 `SourceSpec::Hls`（`sniffed-hls`）或 `CapturedFile`（`sniffed-<kind>`），否则回退 `PageUrl`；`BridgeOutcome.request_headers` 透传。
+- `crates/app/src/ui.rs`：`worker_headers` 按任务暂存并在 `start_task_worker` 塞进 `StartRequest`。
+- `crates/app/src/runner.rs`：`StartRequest.request_headers`；HLS 进度按 `百分比 × 总大小` 换算已下载字节；过滤 yt-dlp `Deprecated Feature:` 警告行。
+- `extension/manifest.json`：`host_permissions: ["http://*/*", "https://*/*"]`。
+- `extension/background.js`：`webRequest.onSendHeaders` / `onHeadersReceived` 按 tabId 记录 m3u8/mpd/视频/音频（忽略 `.ts/.m4s`）与 Referer/UA/Origin/Cookie，每 tab 30 条；主框架导航按 `timeStamp` 清旧文档记录（保留新文档已发出的请求）；`enqueueFloatingDownload` 自动带最佳嗅探媒体与请求头；`rustcatch.sniffed_media`（活动 tab 非 http 页面时回退最近有嗅探的 web tab）与 `rustcatch.download_sniffed_media`。
+- `extension/popup.html` / `popup.js`：新增「页面嗅探到的媒体资源」列表（徽标 + 截断 URL + 每条「下载」，1.5s 刷新）。
+- `docs/EXTENSION_INSTALL.md`、`docs/YOUTUBE_ERROR_MAP.md`：补嗅探/权限/403 说明。
+
+本机验证：
+
+- `cargo test --workspace --no-fail-fast` 全绿；`python tests/run_offline_verification.py` 全 PASSED；`node --check` 四个扩展脚本与 manifest JSON 校验通过。
+- Playwright Chromium 加载 `extension/` 打开本地测试页（video + fetch 带签名 m3u8）：悬浮按钮出现；popup 显示「嗅探到 2 个媒体资源」，列出 VIDEO 与 HLS（完整签名 URL 在 `title`），每条带「下载」按钮，截图核对正常。
+- 发布包内 yt-dlp 对本地签名 HLS 服务（校验 sign/t 且要求 Referer）：带 `--referer/--user-agent/--add-header Origin/Cookie` 下载成功（`out.mp4` 11,714 B）；不带 Referer 返回 `HTTP Error 403: Forbidden`。
+- 真实 xet.tech 签名 URL 此前已用 worker 同参数实测：943 分片，`playlist_eof.mp4`，25s 达 75%。
+
+### v0.1.11 发布与验证（2026-12-15）
+
+- 提交：`65c83e4`。
+- 主 CI run **49556741298**：4/4 jobs success（Contract / Windows / Ubuntu / macOS）。
+- Release run **49556753528**（tag `v0.1.11`）success；资产 `rustcatch-win64-portable-unsigned-test.zip` 211,931,467 B，SHA-256 `34f1918bdbb6b7f9489bfc27e8286c742a8fe590a1336658b6baf7ab2c409c1b`。
+- 已下载核对 zip：`extension/background.js` 28,349 B（`resolveSniffedMedia` / `rustcatch.sniffed_media` / `media_url`）、`popup.js` 5,093 B、`popup.html` 2,448 B、`manifest.json` 1,538 B（`host_permissions`）、`rustcatch.exe` 8,859,648 B（含 `sniffed-`、`media_url`、403 文案、`CapturedFile`）、`rustcatch-nmhost.exe` 1,138,176 B；抖音插件仍在包内。
+- 证据：`evidence/RELEASE-v0.1.11-sniffed-hls/RESULTS.md`。
+- 真机边界：扩展点击「下载」→ 桌面端落盘需用户换 v0.1.11 包、重载 `extension/`（会提示读取所有网站数据权限）、打开小鹅通页面播放视频后在面板点 HLS 条目确认；真实签名 URL 有时效，发布后无法重放。
