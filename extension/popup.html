@@ -6,13 +6,19 @@
   <style>
     body { font-family: sans-serif; width: 360px; margin: 12px; background: #f8fafc; color: #0f172a; }
     h1 { font-size: 14px; margin: 0 0 8px; color: #1d4ed8; }
-    .status { font-size: 12px; padding: 6px 8px; background: #e0f2fe; border-radius: 4px; margin-bottom: 8px; }
+    .status { font-size: 12px; padding: 6px 8px; background: #e0f2fe; border-radius: 4px; margin-bottom: 8px; line-height: 1.6; white-space: pre-line; }
+    .status.bad { background: #fee2e2; }
+    .status.good { background: #dcfce7; }
+    button { font-size: 12px; padding: 4px 10px; cursor: pointer; }
+    .hint { font-size: 11px; color: #475569; margin-top: 8px; line-height: 1.5; }
   </style>
 </head>
 <body>
   <h1>RustCatch 媒体与下载桥接</h1>
-  <div class="status" id="bridge-status">Native Host: com.rustcatch.bridge (就绪)</div>
-  <div id="candidate-list">当前标签页暂无待选流媒体资源</div>
+  <div class="status" id="bridge-status">正在检查 Native Host…</div>
+  <button id="refresh">刷新 / 重连</button>
+  <div class="hint" id="last-outcome"></div>
+  <div class="hint">支持自动接管的直链类型：zip/7z/rar/iso/exe/msi/pdf/mp4/mkv/webm/mp3/flac 等。接管前需先启动 rustcatch.exe。</div>
   <script src="popup.js"></script>
 </body>
 </html>

@@ -7,7 +7,15 @@ use std::time::Duration;
 
 impl eframe::App for RustCatchDesktopApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Some(error) = self.bridge_error.take() {
+            self.push_log(
+                LogLevel::Error,
+                "bridge",
+                format!("本地浏览器桥接启动失败: {}", error),
+            );
+        }
         self.drain_worker_events();
+        self.drain_bridge_jobs();
         let mut action: Option<AppAction> = None;
 
         egui::TopBottomPanel::top("idm_menu_and_toolbar").show(ctx, |ui| {
@@ -314,9 +322,9 @@ impl eframe::App for RustCatchDesktopApp {
                     | mdm_ipc::TaskState::Finishing
             )
         });
-        if any_running {
-            ctx.request_repaint_after(Duration::from_millis(500));
-        }
+        let _ = any_running;
+        // Poll the browser bridge queue even when no task is running.
+        ctx.request_repaint_after(Duration::from_millis(150));
     }
 }
 

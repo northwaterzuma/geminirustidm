@@ -1,5 +1,6 @@
 pub mod app;
 pub mod batch;
+pub mod bridge;
 pub mod capture;
 pub mod fonts;
 pub mod grabber;
@@ -13,6 +14,7 @@ pub mod ui;
 
 pub use app::*;
 pub use batch::*;
+pub use bridge::*;
 pub use capture::*;
 pub use grabber::*;
 pub use model::*;

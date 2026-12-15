@@ -8,6 +8,17 @@ pub const MAX_JSON_DEPTH: usize = 16;
 pub const MAX_CANDIDATES_PER_PAGE: usize = 100;
 pub const MAX_CONTEXT_BYTES: usize = 32_768;
 
+/// Pinned Chrome/Edge extension ID derived from the RSA public key embedded as
+/// `"key"` in `extension/manifest.json`. Unpacked and packed installs share it.
+pub const RUSTCATCH_EXTENSION_ID: &str = "kenhlkfjpkgpgkckkfakmjbiilfpjkaj";
+pub const RUSTCATCH_EXTENSION_ORIGIN: &str =
+    "chrome-extension://kenhlkfjpkgpgkckkfakmjbiilfpjkaj/";
+
+/// Local IPC endpoint names shared by the desktop bridge server and `rustcatch-nmhost`.
+pub const BRIDGE_PIPE_NAME: &str = r"\\.\pipe\rustcatch-bridge-v1";
+pub const BRIDGE_SOCKET_FILE: &str = "rustcatch-bridge-v1.sock";
+pub const BRIDGE_TOKEN_FILE: &str = "bridge-token";
+
 /// Decimal string wrapper for u64 to prevent IEEE-754 precision loss in JS/JSON.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct DecimalU64(pub u64);

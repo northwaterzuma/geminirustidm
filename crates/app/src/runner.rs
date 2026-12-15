@@ -177,7 +177,8 @@ fn finalize_output(
     let stem = output_stem(file_name_hint);
     let entries = std::fs::read_dir(out_dir)
         .map_err(|err| format!("读取输出目录失败: {}", err))?;
-    let mut candidates = Vec::new();
+    let mut media_candidates = Vec::new();
+    let mut other_candidates = Vec::new();
     let mut fragments = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
@@ -192,17 +193,27 @@ fn finalize_output(
             .rsplit_once('.')
             .map(|(_, ext)| ext.to_ascii_lowercase())
             .unwrap_or_default();
+        // Partial / sidecar files are never finished artifacts.
+        if matches!(ext.as_str(), "part" | "ytdl" | "tmp" | "aria2") {
+            continue;
+        }
         if matches!(
             ext.as_str(),
             "mp4" | "webm" | "mkv" | "mov" | "m4a" | "mp3" | "flac" | "opus"
         ) {
-            candidates.push(entry.path());
+            media_candidates.push(entry.path());
+        } else {
+            other_candidates.push(entry.path());
         }
     }
-    let final_path = candidates
-        .into_iter()
-        .max_by_key(|path| std::fs::metadata(path).and_then(|m| m.modified()).ok())
-        .ok_or_else(|| format!("未在 {} 找到合并成品", out_dir.display()))?;
+    let pick_latest = |mut paths: Vec<PathBuf>| {
+        paths.sort_by_key(|path| std::fs::metadata(path).and_then(|m| m.modified()).ok());
+        paths.pop()
+    };
+    // Direct browser downloads (zip/exe/pdf/...) produce no merged media file.
+    let final_path = pick_latest(media_candidates)
+        .or_else(|| pick_latest(other_candidates))
+        .ok_or_else(|| format!("未在 {} 找到下载成品", out_dir.display()))?;
     let has_audio = probe_has_audio(ffprobe, &final_path);
     let mut removed = 0usize;
     for fragment in fragments {

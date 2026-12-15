@@ -1,5 +1,25 @@
 # 正式单扩展打包、安装与共存说明 (EXTENSION_INSTALL - P2-T04)
 
-- **目录位置**：`extension/`（MV3 规范：`manifest.json`, `background.js`, `page.js`, `video.js`, `popup.html`, `popup.js`）。
-- **Native Host 绑定**：通过 `rustcatch-cli register-host` 生成 `com.rustcatch.bridge.json`，`allowed_origins` 仅授权 RustCatch 扩展 ID。
-- **单扩展独立运行**：干净 Chrome/Edge 仅安装 `extension/` 即可完成两阶段下载接管、网页视频浮条与 HLS/DASH 嗅探，不依赖外部猫抓扩展；若用户同时安装猫抓，可在设置中显式开启 API 桥接而不产生重复接管。
+- **目录位置**：`extension/`（MV3：`manifest.json`, `background.js`, `page.js`, `video.js`, `popup.html`, `popup.js`）。
+- **固定扩展 ID**：`manifest.json` 内嵌 `"key"`（RSA 公钥），解压加载到任意目录 ID 都固定为
+  `kenhlkfjpkgpgkckkfakmjbiilfpjkaj`，与 `mdm_ipc::RUSTCATCH_EXTENSION_ID` 一致。
+- **安装步骤**：
+  1. 解压发布包（含 `rustcatch.exe`、`rustcatch-cli.exe`、`rustcatch-nmhost.exe`、`extension/`、`components/`）。
+  2. 在该目录运行 `rustcatch-cli.exe register-host`：写入
+     `%LOCALAPPDATA%\RustCatch\NativeMessagingHosts\com.rustcatch.bridge.json`
+     （`path` 指向同目录 `rustcatch-nmhost.exe`，`allowed_origins` 仅含上述固定 ID），并写
+     `HKCU\Software\Google\Chrome\NativeMessagingHosts\com.rustcatch.bridge` 与
+     `HKCU\Software\Microsoft\Edge\NativeMessagingHosts\com.rustcatch.bridge`。
+     撤销用 `rustcatch-cli.exe unregister-host`。
+  3. Chrome / Edge 打开扩展管理页 → 打开「开发者模式」→「加载已解压的扩展程序」→ 选 `extension/` 目录。
+  4. 启动 `rustcatch.exe`：桌面端启动本地桥接（Windows 命名管道 `\\.\pipe\rustcatch-bridge-v1`，
+     每次启动生成随机令牌写入 `%LOCALAPPDATA%\RustCatch\bridge-token`）。
+  5. 点击直链下载（`.zip/.7z/.rar/.iso/.exe/.msi/.pdf/.mp4/.mkv/.webm/.mp3/...`，完整清单见
+     `background.js` 的 `KNOWN_REPLAYABLE_EXTENSIONS`）。
+- **接管流程**：`chrome.downloads.onCreated` → 暂停浏览器下载 → `handoff.prepare`（桌面端返回持久
+  `HandoffPending`）→ 取消并确认浏览器下载 → `handoff.commit`（桌面端 `Queued` 后立即 `Resume` 并交给
+  worker 用 yt-dlp 下载到 `Downloads/`）。
+- **失败回退**：Native Host 未注册/桌面程序未运行/`prepare` 被拒 → 恢复浏览器下载；`commit` 被拒 →
+  恢复浏览器下载；`blob:`/`data:`/POST 下载不拦截，保留在浏览器。
+- **扩展面板**：点击扩展图标显示 Native Host 认证状态、桌面程序是否在线、最近一次接管结果。
+- **单扩展独立运行**：不依赖外部猫抓扩展；若同时安装猫抓，可在设置中显式开启 API 桥接而不产生重复接管。

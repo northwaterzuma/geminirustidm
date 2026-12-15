@@ -1,5 +1,6 @@
 {
   "manifest_version": 3,
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqVEJ7sWqICikcNVJ4gtSEg/VfGmsO2wEHgqsV2R7S1uu3Kcjo9MIYARqPKvWsfEOO4p5D/E7ihiCGlUrccfQpeI8Z/j25ZGfdOoSkbUxvK+TNnulBzUeEH2F8m7HDjj5dtGwQ0riA/BfuuvjGrf9VCDOpIZOpVy3CoSVGn8wPr1Ryf9iLEIC3LzOgJ7uVasSPwiEnSGfrNGhyePaI76nWElkjTy/Hm24Xb+2MHtyt6z7qT/COVVPd/+tjkHUeFy44YOMMlYCbZJn+AVkZA09j5lSHLHZrzQekmGI71vv4mkGBc+Mos+7it+5YimnqdYgyL6USi0ouOE6pj5kGl5tRwIDAQAB",
   "name": "RustCatch Download & Media Bridge",
   "version": "1.0.0",
   "description": "IDM-style two-phase download handoff and unified media sniffer (with optional Cat-Catch API compatibility) for RustCatch.",

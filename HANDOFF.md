@@ -246,3 +246,25 @@ build --release 均完成。证据：GitHub Actions run 页面。上一个稳定
 
 边界：本次只解决"访客校验网关跳转"这一已确认失败模式；其它微博反爬/登录墙场景不在范围，v0.1.5 真机端到端下载仍需用户确认。
 
+
+## 浏览器接管实现（2026-12-15）
+
+用户确认 v0.1.6 程序内下载正常，本轮接通浏览器接管：
+
+- **扩展**（`extension/background.js`）：顶层注册 `chrome.downloads.onCreated` 与 `chrome.runtime.onMessage`；
+  `NativeBridgeClient` 实现 `connectNative` + 四阶段 hello（WebCrypto HMAC-SHA256 证明）；
+  可接管直链按 `KNOWN_REPLAYABLE_EXTENSIONS` 判定；流程为暂停浏览器下载 → `handoff.prepare` →
+  取消并确认 → `handoff.commit`，任何一步失败都会 `handoff.abort` 并恢复浏览器下载；徽标与 popup 显示状态。
+- **固定扩展 ID**：`extension/manifest.json` 写入 `"key"`，ID 固定为 `kenhlkfjpkgpgkckkfakmjbiilfpjkaj`
+  （`mdm_ipc::RUSTCATCH_EXTENSION_ID`）；`rustcatch-nmhost` 只允许该 origin。
+- **桌面端本地桥接**（`crates/app/src/bridge.rs`）：Windows 命名管道 / Unix socket + 每次启动随机令牌
+  （`%LOCALAPPDATA%\RustCatch\bridge-token`）；`process_bridge_envelope` 把 `handoff.*` 应用到唯一
+  `TaskCoordinator`；`handoff.commit` 成功后 UI 线程 `Resume` 任务并启动 worker。
+- **nmhost 转发**（`crates/nmhost/src/bridge_client.rs`）：`handoff.*` 转发到桌面端，桌面未运行时返回
+  `ToolUnavailable(retryable)`；`enroll` 实例 ID 改为 `inst-<pid>-<ms>`，时间戳改为真实系统时间。
+- **CLI**：`rustcatch-cli register-host [--host-exe <path>]` 写清单到 `%LOCALAPPDATA%\RustCatch\NativeMessagingHosts\`
+  并注册 Chrome/Edge 注册表；`unregister-host` 撤销；`doctor` 读取同目录 COMPONENT_LOCK 状态。
+- **runner**：`finalize_output` 对非媒体直链文件（zip/exe/pdf 等）增加回退候选，忽略 `.part/.ytdl/.tmp/.aria2`。
+- **测试**：`mdm-ipc` 6、`mdm-app` 9（含桥接协议 4 + 提交后启动 worker 1）、`rustcatch-nmhost` 12（含真实
+  管道/套接字端到端 2）。本机用 `CARGO_TARGET_DIR=C:/Users/admin/rc-target` 规避路径空格导致的 dlltool 失败后
+  全部通过；并用真实 `rustcatch.exe` + `rustcatch-nmhost.exe` 进程跑通握手 → prepare(prepared) → commit(queued)。

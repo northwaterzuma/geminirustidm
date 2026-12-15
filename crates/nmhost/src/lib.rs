@@ -1,5 +1,8 @@
 //! Native Messaging Host (`com.rustcatch.bridge`) framing and 4-stage `hello` authentication.
 
+mod bridge_client;
+pub use bridge_client::{DesktopBridgeClient, LocalDesktopBridge};
+
 use mdm_app::{CaptureRegistry, ContextRecord, TaskCoordinator};
 use mdm_ipc::*;
 use sha2::{Digest, Sha256};
@@ -15,6 +18,9 @@ pub struct NativeHostSession {
     pub active_challenges: BTreeMap<String, (String, String, u64)>, // challenge_id -> (instance_id, nonce, expires_at_ms)
     pub coordinator: TaskCoordinator,
     pub capture_registry: CaptureRegistry,
+    /// When set, `handoff.*` ops are forwarded to the running desktop app instead
+    /// of being answered by this process-local coordinator.
+    pub desktop_bridge: Option<Box<dyn DesktopBridgeClient>>,
 }
 
 impl NativeHostSession {
@@ -28,7 +34,14 @@ impl NativeHostSession {
             active_challenges: BTreeMap::new(),
             coordinator: TaskCoordinator::new(),
             capture_registry: CaptureRegistry::new(),
+            desktop_bridge: None,
         }
+    }
+
+    /// Routes handoff operations to the desktop app through `client`.
+    pub fn with_desktop_bridge(mut self, client: Box<dyn DesktopBridgeClient>) -> Self {
+        self.desktop_bridge = Some(client);
+        self
     }
 
     /// Reads a single 4-byte native-endian length-prefixed frame, enforcing 256 KiB BEFORE allocation.
@@ -121,6 +134,27 @@ impl NativeHostSession {
             // Fallback for ops that carry no browser block (task.add/handoff.status).
             format!("profile-{}", authed_session_ref)
         };
+
+        // Browser handoffs must be executed by the desktop app: forward them over
+        // the local bridge so the authoritative coordinator owns the task and
+        // starts the download worker.
+        if matches!(
+            req.op.as_str(),
+            "handoff.prepare" | "handoff.commit" | "handoff.abort" | "handoff.status"
+        ) {
+            if let Some(bridge) = self.desktop_bridge.as_mut() {
+                return match bridge.forward(&authed_instance_id, &authed_profile_id, &req) {
+                    Ok(resp) => resp,
+                    Err(error) => BrowserBridgeResponse::error(
+                        &req.request_id,
+                        error.code,
+                        error.message,
+                        error.retryable,
+                        error.retry_after_ms,
+                    ),
+                };
+            }
+        }
 
         match req.op.as_str() {
             "capture.publish" => {
@@ -336,7 +370,7 @@ impl NativeHostSession {
                 error: None,
             },
             "enroll" => {
-                let instance_id = format!("inst-{}", self.enrolled_secrets.len() + 1);
+                let instance_id = format!("inst-{}-{}", std::process::id(), now_epoch_ms);
                 let secret = format!("sec-{}-{}", instance_id, now_epoch_ms).into_bytes();
                 let secret_hex = hex::encode(&secret);
                 self.enrolled_secrets.insert(instance_id.clone(), secret);

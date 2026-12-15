@@ -1,5 +1,6 @@
 //! IDM Classic Light UI View-Model and egui/eframe Window Bindings (UI-01 .. UI-12).
 
+use crate::bridge::{BridgeJob, process_bridge_envelope};
 use crate::runner::{StartRequest, WorkerEvent, WorkerHandle, spawn_worker};
 use crate::task_coordinator::TaskCoordinator;
 use mdm_ipc::{
@@ -142,11 +143,19 @@ pub struct RustCatchDesktopApp {
     pub worker: WorkerHandle,
     pub worker_events: Receiver<WorkerEvent>,
     pub log_lines: Vec<LogLine>,
+    /// Jobs forwarded by `rustcatch-nmhost` over the local bridge.
+    pub bridge_jobs: Option<Receiver<BridgeJob>>,
+    /// Non-empty when the local bridge endpoint could not be started.
+    pub bridge_error: Option<String>,
 }
 
 impl Default for RustCatchDesktopApp {
     fn default() -> Self {
         let (worker, worker_events) = spawn_worker();
+        let (bridge_jobs, bridge_error) = match crate::bridge::start_bridge_server() {
+            Ok(runtime) => (Some(runtime.jobs), None),
+            Err(error) => (None, Some(error)),
+        };
         Self {
             coordinator: TaskCoordinator::new(),
             selected_category: "所有下载 (All Downloads)".to_string(),
@@ -170,6 +179,8 @@ impl Default for RustCatchDesktopApp {
             worker,
             worker_events,
             log_lines: Vec::new(),
+            bridge_jobs,
+            bridge_error,
         }
     }
 }
@@ -306,6 +317,89 @@ impl RustCatchDesktopApp {
         });
         self.push_log(LogLevel::Info, task_id, "已提交下载任务到后台 worker");
         true
+    }
+
+    fn current_os_user() -> String {
+        std::env::var("USERNAME")
+            .or_else(|_| std::env::var("USER"))
+            .unwrap_or_else(|_| "local-user".to_string())
+    }
+
+    /// Applies browser-handoff operations forwarded by the native host and starts
+    /// downloads that the extension committed. Called once per UI frame.
+    pub fn drain_bridge_jobs(&mut self) {
+        let Some(rx) = &self.bridge_jobs else {
+            return;
+        };
+        let mut jobs = Vec::new();
+        while let Ok(job) = rx.try_recv() {
+            jobs.push(job);
+        }
+        for job in jobs {
+            let os_user = Self::current_os_user();
+            let outcome = process_bridge_envelope(
+                &mut self.coordinator,
+                &os_user,
+                &job.envelope,
+                now_epoch_ms(),
+            );
+            let op = job.envelope.request.op.clone();
+            let task_label = outcome
+                .response
+                .task_id
+                .clone()
+                .unwrap_or_else(|| "bridge".to_string());
+            let (level, summary) = if let Some(err) = &outcome.response.error {
+                (
+                    LogLevel::Error,
+                    format!("浏览器桥接 {} 失败: {:?}: {}", op, err.code, err.message),
+                )
+            } else {
+                (
+                    LogLevel::Info,
+                    format!("浏览器桥接 {} 成功: {:?}", op, outcome.response.status),
+                )
+            };
+            self.push_log(level, &task_label, summary);
+            let _ = job.reply.send(outcome.response);
+            if let Some(task_id) = outcome.start_task_id {
+                self.start_committed_task(&task_id);
+            }
+        }
+    }
+
+    /// Resumes a committed browser handoff task and hands it to the download worker.
+    fn start_committed_task(&mut self, task_id: &str) {
+        let Some(task) = self.coordinator.tasks.get(task_id) else {
+            return;
+        };
+        if task.state != TaskState::Queued || task.attempt_id.is_some() {
+            return;
+        }
+        let rev = task.revision;
+        let caller = Self::ui_caller();
+        let request_id = format!("bridge-start-{}", Uuid::new_v4());
+        let response = self.coordinator.control_task(
+            &caller,
+            &request_id,
+            task_id,
+            rev,
+            ControlOp::Resume,
+            now_epoch_ms(),
+        );
+        if let Some(error) = response.error {
+            self.push_log(
+                LogLevel::Error,
+                task_id,
+                format!("浏览器接管任务启动失败: {:?}: {}", error.code, error.message),
+            );
+            return;
+        }
+        self.queue_running = true;
+        self.selected_task_ids = vec![task_id.to_string()];
+        self.last_task_id = Some(task_id.to_string());
+        self.start_task_worker(task_id);
+        self.status_message = format!("浏览器接管任务已开始下载: {}", task_id);
     }
 
     pub fn drain_worker_events(&mut self) {
@@ -798,5 +892,98 @@ impl RustCatchDesktopApp {
                 self.status_message = format!("当前分类: {}", category);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod bridge_tests {
+    use super::*;
+    use crate::bridge::process_bridge_envelope;
+    use mdm_ipc::{BridgeEnvelope, BrowserBridgeRequest, ResponseStatus};
+
+    fn envelope(op: &str, request_id: &str, idem: &str, payload: serde_json::Value) -> BridgeEnvelope {
+        BridgeEnvelope {
+            token: "test-token".to_string(),
+            instance_id: "inst-ui".to_string(),
+            profile_id: "default".to_string(),
+            request: BrowserBridgeRequest {
+                version: 1,
+                request_id: request_id.to_string(),
+                idempotency_key: idem.to_string(),
+                op: op.to_string(),
+                payload,
+            },
+        }
+    }
+
+    #[test]
+    fn committed_bridge_task_is_resumed_and_handed_to_worker() {
+        let mut app = RustCatchDesktopApp::default();
+        let now = 1_800_000_000_000u64;
+        let prep_payload = serde_json::json!({
+            "browser": {
+                "installation_id": "inst-ui",
+                "profile_id": "default",
+                "download_id": 77,
+                "tab_id": 2,
+                "frame_id": 0,
+                "document_id": "doc-77",
+                "nav_epoch": 1
+            },
+            "source": {
+                "kind": "direct_http",
+                "url": "https://files.example.invalid/archive.zip",
+                "page_url": "https://example.invalid/",
+                "method": "GET",
+                "replayability": "known_replayable",
+                "replayability_evidence_ref": "ext:.zip"
+            },
+            "output": {"directory_policy": "category_default", "file_name_hint": "archive.zip"}
+        });
+        let prep = process_bridge_envelope(
+            &mut app.coordinator,
+            "tester",
+            &envelope("handoff.prepare", "p-ui", "idem-ui", prep_payload),
+            now,
+        );
+        assert_eq!(prep.response.status, ResponseStatus::Prepared, "{:?}", prep.response.error);
+        let task_id = prep.response.task_id.clone().expect("task id");
+        let commit = process_bridge_envelope(
+            &mut app.coordinator,
+            "tester",
+            &envelope(
+                "handoff.commit",
+                "c-ui",
+                "idem-ui",
+                serde_json::json!({
+                    "task_id": task_id,
+                    "expected_revision": prep.response.revision.unwrap().to_string(),
+                    "handoff_token": prep.response.handoff_token.clone().unwrap(),
+                    "browser_download_id": 77,
+                    "browser_cancel_confirmed": true
+                }),
+            ),
+            now + 200,
+        );
+        assert_eq!(commit.response.status, ResponseStatus::Queued);
+        assert_eq!(commit.start_task_id.as_deref(), Some(task_id.as_str()));
+
+        app.start_committed_task(&task_id);
+        let task = app.coordinator.tasks.get(&task_id).expect("task exists");
+        assert_eq!(task.state, TaskState::Running);
+        assert!(task.attempt_id.is_some());
+
+        // The worker consumes the request; this test binary has no resolved component
+        // lock, so the expected terminal state is Failed(ToolUnavailable).
+        let mut failed = false;
+        for _ in 0..30 {
+            app.drain_worker_events();
+            if app.coordinator.tasks.get(&task_id).map(|t| t.state) == Some(TaskState::Failed) {
+                failed = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(failed, "worker must pick up the committed browser task");
     }
 }
