@@ -332,3 +332,40 @@ build --release 均完成。证据：GitHub Actions run 页面。上一个稳定
 - 已下载核对 zip：`extension/icon-{16,32,48,128}.png` 齐全；`manifest.json` 含 `icons` 与 `action.default_icon`；`rustcatch.exe` PE `.rsrc` 资源类型 `[3, 14]`（RT_ICON / RT_GROUP_ICON）含 7 个 PNG 图标条目；抖音签名插件仍在包内。
 - 证据：`evidence/RELEASE-v0.1.9-icons/RESULTS.md`。
 - 真机边界：窗口/任务栏图标与扩展图标需用户换 v0.1.9 包后目测确认；`assets/icons/app.icns` 已入库但当前 CI 不构建 macOS .app 包，暂未生效。
+
+## 微博短链恢复与网页悬浮下载按钮（2026-12-15）
+
+用户报 `http://t.cn/AXQ4gSgp` 下载不了、微博页也没有下载浮动按钮。
+
+根因：
+
+- `t.cn` 短链落到 `passport.weibo.com/visitor/visitor?...&url=<编码后的 weibo.com 地址>` 访客网关；yt-dlp 内置 `WeiboVideo` 能直接解 `weibo.com/tv/show/...`，吃网关 URL 则 `Unsupported URL`。非 verbose 时该行只出现在 stderr：`ERROR: Unsupported URL: <gate>`；旧恢复逻辑只扫 stdout 的 `[redirect] Following redirect to ...`。
+- `runner.rs::output_template` 没带 `%(ext)s`，yt-dlp 落盘成无扩展名文件（如 `AXQ4gSgp`），Windows 双击打不开。
+- 旧 `extension/video.js` 只在 video 元素上打 `dataset.rustcatchBound` 标记，根本没有浮动按钮 UI。
+
+改动：
+
+- `crates/tools/src/video.rs`：`extract_weibo_visitor_target` 增加 `extract_gate_url_from_line`，从任意日志行里找 4 种微博网关前缀并解析 `url=` 参数，仍校验目标 host 为 `weibo.com` 或其子域。
+- `crates/app/src/runner.rs`：失败恢复改为同时扫 stdout 与 stderr；输出模板改为 `<out_dir>/<stem>.%(ext)s`（`finalize_output` 按 stem 扫目录选成品，无需改动）。
+- `crates/app/src/bridge.rs`：新增桥接 op `media.enqueue`（校验 http(s)、`file_name_hint` 缺省 `rustcatch-video.mp4`、建 `SourceSpec::PageUrl` 任务、成功返回 `start_task_id` 让 UI 线程 Resume 并启动 worker）；新增单测 `bridge_media_enqueue_creates_page_url_task_and_returns_start_id`。
+- `crates/nmhost/src/lib.rs`：`media.enqueue` 加入转发到桌面本地桥接的 op 集合。
+- `crates/app/src/ui.rs`：状态文案改为「浏览器任务已开始下载: {}」。
+- `extension/video.js`：重写为 Shadow DOM 悬浮胶囊按钮（右下角 `right:24px; bottom:96px`，仅顶层 frame，页面出现可播放 `<video>` 时显示、消失时隐藏），点击发 `{type:"rustcatch.floating_download", pageUrl, title}`。
+- `extension/background.js`：`fileNameHintForPage`（标题清洗 + 仅真实媒体扩展名保留，否则补 `.mp4`）、`enqueueFloatingDownload`、`rustcatch.floating_download` 消息处理、徽标 `floating_enqueued`/`floating_failed`。
+- `extension/popup.js`：新增两条 `OUTCOME_TEXT`。
+- `docs/EXTENSION_INSTALL.md`：补安装第 6 步与悬浮按钮流程说明。
+
+本机验证：
+
+- `cargo test --workspace --no-fail-fast` 全部通过（新增 `bridge_media_enqueue_creates_page_url_task_and_returns_start_id`、`test_weibo_visitor_redirect_recovers_target_with_extra_query_params`、`test_weibo_unsupported_url_error_line_recovers_target`）；`python tests/run_offline_verification.py` 全部 PASSED；`node --check` 三个扩展脚本通过。
+- 真实 worker 探针（`spawn_worker` + v0.1.9 组件）跑 `http://t.cn/AXQ4gSgp`：自动还原真实地址后下载成功，`AXQ4gSgp.mp4`，65,619,886 B，音轨有。
+- Playwright Chromium 加载 `extension/` 打开 `https://weibo.com/tv/show/1034:5376390116081672?from=old_pc_videoshow`：2.5s 内出现 `#rustcatch-floating-bar-host`，按钮文本「下载视频」，页面 `<video>` readyState=4、910×512；截图人工核对位于右下角、不遮挡控件。
+
+### v0.1.10 发布与验证（2026-12-15）
+
+- 提交：`4d5cd1c`。
+- 主 CI run **49550274301**：4/4 jobs success（Contract / Ubuntu / Windows / macOS）。
+- Release run **49550283127**（tag `v0.1.10`）success；资产 `rustcatch-win64-portable-unsigned-test.zip` 212,292,919 B，SHA-256 `cad8e7e43a8fad81780f67984c46f7a6b2b778ce70961f31f488adc735b5a301`。
+- 已下载核对 zip：`extension/video.js` 6,103 B（含 `rustcatch-floating-bar-host` 与「下载视频」）、`extension/background.js` 20,157 B（含 `media.enqueue` 与 `rustcatch.floating_download`）、`popup.js` 2,185 B、`manifest.json` 1,547 B、`rustcatch.exe` 8,824,832 B（含 `media.enqueue`）、`rustcatch-nmhost.exe` 1,136,640 B（v0.1.9 为 1,136,128 B，已重编）；抖音签名插件仍在包内。
+- 证据：`evidence/RELEASE-v0.1.10-floating-button/RESULTS.md`。
+- 真机边界：悬浮按钮点击 → 桌面端实际落盘需用户换 v0.1.10 包、重载 `extension/` 后实测；按钮仅在顶层 frame 存在 `<video>` 时显示，视频在跨域 iframe 里的站点不会出现。

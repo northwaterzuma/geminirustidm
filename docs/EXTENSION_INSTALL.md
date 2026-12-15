@@ -16,9 +16,17 @@
      每次启动生成随机令牌写入 `%LOCALAPPDATA%\RustCatch\bridge-token`）。
   5. 点击直链下载（`.zip/.7z/.rar/.iso/.exe/.msi/.pdf/.mp4/.mkv/.webm/.mp3/...`，完整清单见
      `background.js` 的 `KNOWN_REPLAYABLE_EXTENSIONS`）。
+  6. 打开带 `<video>` 的网页（如微博视频页），右下角出现蓝色悬浮按钮「下载视频」；点击后扩展把当前
+     页面 URL 经 Native Host 以 `media.enqueue` 转给桌面端，桌面端建 `page_url` 任务并立刻用
+     yt-dlp 下载。桌面端未运行或桥接不可用时按钮提示「发送失败：…」。
 - **接管流程**：`chrome.downloads.onCreated` → 暂停浏览器下载 → `handoff.prepare`（桌面端返回持久
   `HandoffPending`）→ 取消并确认浏览器下载 → `handoff.commit`（桌面端 `Queued` 后立即 `Resume` 并交给
   worker 用 yt-dlp 下载到 `Downloads/`）。
+- **媒体页悬浮按钮**：`extension/video.js` 仅在顶层 frame 且页面存在可播放 `<video>`（`readyState>0` /
+  有 `src` / 尺寸 ≥120×80）时注入 Shadow DOM 胶囊按钮；点击 → `chrome.runtime.sendMessage`
+  `{type:"rustcatch.floating_download", pageUrl, title}` → `background.js::enqueueFloatingDownload`
+  → Native Host `media.enqueue` → 桌面本地桥接 `process_bridge_envelope` 建任务并启动 worker。
+  文件名提示由页面标题生成（去非法字符、截 80 字符，非媒体扩展名统一补 `.mp4`）。
 - **失败回退**：Native Host 未注册/桌面程序未运行/`prepare` 被拒 → 恢复浏览器下载；`commit` 被拒 →
   恢复浏览器下载；`blob:`/`data:`/POST 下载不拦截，保留在浏览器。
 - **扩展面板**：点击扩展图标显示 Native Host 认证状态、桌面程序是否在线、最近一次接管结果。
