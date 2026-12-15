@@ -444,6 +444,7 @@ impl RustCatchDesktopApp {
             WorkerEvent::Completed {
                 task_id,
                 attempt_id,
+                output_path: _,
             } => {
                 let bytes = self
                     .coordinator

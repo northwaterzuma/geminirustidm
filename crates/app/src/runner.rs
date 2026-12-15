@@ -6,10 +6,13 @@ use mdm_tools::{
     ComponentLockManifest, build_ytdlp_command, classify_ytdlp_stderr,
     extract_weibo_visitor_target,
 };
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 const COMPONENT_LOCK_JSON: &str = include_str!("../../../COMPONENT_LOCK.json");
@@ -40,6 +43,8 @@ pub enum WorkerEvent {
     Completed {
         task_id: String,
         attempt_id: String,
+        /// Absolute path of the verified final artifact, when finalize_output found it.
+        output_path: Option<String>,
     },
     Failed {
         task_id: String,
@@ -48,26 +53,143 @@ pub enum WorkerEvent {
     },
 }
 
+fn cancel_key(task_id: &str, attempt_id: &str) -> String {
+    format!("{}:{}", task_id, attempt_id)
+}
+
+struct RunningTask {
+    cancelled: AtomicBool,
+    pid: AtomicU32,
+}
+
+#[derive(Default)]
+struct WorkerShared {
+    running: Mutex<HashMap<String, Arc<RunningTask>>>,
+    pre_cancelled: Mutex<HashSet<String>>,
+}
+
 #[derive(Clone)]
 pub struct WorkerHandle {
     start_tx: Sender<StartRequest>,
+    shared: Arc<WorkerShared>,
 }
 
 impl WorkerHandle {
     pub fn start(&self, request: StartRequest) {
         let _ = self.start_tx.send(request);
     }
+
+    /// Stops the given attempt: kills a running yt-dlp process tree, or marks a
+    /// still-queued request so the worker skips it when dequeued.
+    pub fn cancel(&self, task_id: &str, attempt_id: &str) {
+        let key = cancel_key(task_id, attempt_id);
+        let running = self
+            .shared
+            .running
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .cloned();
+        match running {
+            Some(task) => {
+                task.cancelled.store(true, Ordering::SeqCst);
+                let pid = task.pid.load(Ordering::SeqCst);
+                if pid != 0 {
+                    kill_process_tree(pid);
+                }
+            }
+            None => {
+                self.shared
+                    .pre_cancelled
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(key);
+            }
+        }
+    }
+}
+
+/// Terminates a yt-dlp process tree. On Windows `taskkill /T /F` also reaps
+/// ffmpeg children; on unix TERM is followed by KILL after a short grace period.
+pub fn kill_process_tree(pid: u32) {
+    if pid == 0 {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(unix)]
+    {
+        let _ = Command::new("kill")
+            .args(["-TERM", &pid.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        let pid_owned = pid;
+        thread::spawn(move || {
+            thread::sleep(std::time::Duration::from_millis(400));
+            let _ = Command::new("kill")
+                .args(["-KILL", &pid_owned.to_string()])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        });
+    }
 }
 
 pub fn spawn_worker() -> (WorkerHandle, Receiver<WorkerEvent>) {
     let (start_tx, start_rx) = mpsc::channel::<StartRequest>();
     let (event_tx, event_rx) = mpsc::channel::<WorkerEvent>();
+    let shared = Arc::new(WorkerShared::default());
+    let shared_for_thread = Arc::clone(&shared);
     thread::spawn(move || {
         while let Ok(request) = start_rx.recv() {
-            handle_request(request, &event_tx);
+            let key = cancel_key(&request.task_id, &request.attempt_id);
+            let pre_cancelled = shared_for_thread
+                .pre_cancelled
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&key);
+            if pre_cancelled {
+                log(
+                    &event_tx,
+                    &request.task_id,
+                    "任务已暂停/取消，跳过排队中的下载请求",
+                );
+                continue;
+            }
+            let running = Arc::new(RunningTask {
+                cancelled: AtomicBool::new(false),
+                pid: AtomicU32::new(0),
+            });
+            shared_for_thread
+                .running
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(key.clone(), Arc::clone(&running));
+            handle_request(request, &event_tx, &running);
+            shared_for_thread
+                .running
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&key);
         }
     });
-    (WorkerHandle { start_tx }, event_rx)
+    (
+        WorkerHandle {
+            start_tx,
+            shared,
+        },
+        event_rx,
+    )
 }
 
 fn log(event_tx: &Sender<WorkerEvent>, task_id: &str, message: impl Into<String>) {
@@ -180,7 +302,7 @@ fn finalize_output(
     out_dir: &Path,
     file_name_hint: &str,
     ffprobe: &Path,
-) -> Result<String, String> {
+) -> Result<(String, PathBuf), String> {
     let stem = output_stem(file_name_hint);
     let entries = std::fs::read_dir(out_dir)
         .map_err(|err| format!("读取输出目录失败: {}", err))?;
@@ -228,11 +350,14 @@ fn finalize_output(
             removed += 1;
         }
     }
-    Ok(format!(
-        "下载完成: {} | 音轨: {} | 已清理 {} 个中间文件",
-        final_path.display(),
-        if has_audio { "有" } else { "无" },
-        removed
+    Ok((
+        format!(
+            "下载完成: {} | 音轨: {} | 已清理 {} 个中间文件",
+            final_path.display(),
+            if has_audio { "有" } else { "无" },
+            removed
+        ),
+        final_path,
     ))
 }
 
@@ -286,7 +411,10 @@ fn strip_deprecation_warnings(stderr: &str) -> String {
         .to_string()
 }
 
-fn handle_request(request: StartRequest, event_tx: &Sender<WorkerEvent>) {
+fn handle_request(request: StartRequest, event_tx: &Sender<WorkerEvent>, running: &RunningTask) {
+    if running.cancelled.load(Ordering::SeqCst) {
+        return;
+    }
     log(
         event_tx,
         &request.task_id,
@@ -372,10 +500,17 @@ fn handle_request(request: StartRequest, event_tx: &Sender<WorkerEvent>) {
     // Run yt-dlp with a controlled argv. Returns (success, stderr, all stdout lines).
     // stdout lines are retained so a Weibo visitor-gate redirect can be recovered
     // on failure and the real media page retried once.
+    struct RunOutcome {
+        success: bool,
+        cancelled: bool,
+        stderr: String,
+        stdout_lines: Vec<String>,
+    }
+
     let run_once = |page_url: &str,
                     event_tx: &Sender<WorkerEvent>,
                     request: &StartRequest|
-     -> Result<(bool, String, Vec<String>), ErrorDetail> {
+     -> Result<RunOutcome, ErrorDetail> {
         let spec = build_ytdlp_command(
             &ytdlp_bin,
             ffmpeg_bin.parent().unwrap_or(&root),
@@ -417,6 +552,11 @@ fn handle_request(request: StartRequest, event_tx: &Sender<WorkerEvent>) {
             retryable: false,
             retry_after_ms: None,
         })?;
+        let pid = child.id();
+        running.pid.store(pid, Ordering::SeqCst);
+        if running.cancelled.load(Ordering::SeqCst) {
+            kill_process_tree(pid);
+        }
         let stdout = child.stdout.take().expect("stdout piped");
         let stderr = child.stderr.take().expect("stderr piped");
         let stderr_thread = thread::spawn(move || {
@@ -457,21 +597,37 @@ fn handle_request(request: StartRequest, event_tx: &Sender<WorkerEvent>) {
             retryable: false,
             retry_after_ms: None,
         })?;
+        let cancelled = running.cancelled.load(Ordering::SeqCst);
         let stderr_text = strip_deprecation_warnings(&stderr_thread.join().unwrap_or_default());
-        if !stderr_text.trim().is_empty() {
+        if !stderr_text.trim().is_empty() && !cancelled {
             log(
                 event_tx,
                 &request.task_id,
                 format!("yt-dlp stderr: {}", stderr_text),
             );
         }
-        Ok((status.success(), stderr_text, stdout_lines))
+        Ok(RunOutcome {
+            success: status.success() && !cancelled,
+            cancelled,
+            stderr: stderr_text,
+            stdout_lines,
+        })
     };
 
     let mut current_url = request.page_url.clone();
     let (success, stderr_text) = match run_once(&current_url, event_tx, &request) {
-        Ok((true, stderr, _)) => (true, stderr),
-        Ok((false, stderr, stdout_lines)) => {
+        Ok(outcome) if outcome.cancelled => {
+            log(
+                event_tx,
+                &request.task_id,
+                "下载已暂停/取消，yt-dlp 进程已终止",
+            );
+            return;
+        }
+        Ok(RunOutcome { success: true, stderr, .. }) => (true, stderr),
+        Ok(outcome) => {
+            let stderr = outcome.stderr;
+            let stdout_lines = outcome.stdout_lines;
             // The gate URL can appear on stdout (`[redirect] Following redirect to ...`)
             // or only on stderr (`ERROR: Unsupported URL: https://passport.weibo.com/...`).
             let recovered = stdout_lines
@@ -490,7 +646,15 @@ fn handle_request(request: StartRequest, event_tx: &Sender<WorkerEvent>) {
                 );
                 current_url = real_url;
                 match run_once(&current_url, event_tx, &request) {
-                    Ok((ok, err, _)) => (ok, err),
+                    Ok(outcome) if outcome.cancelled => {
+                        log(
+                            event_tx,
+                            &request.task_id,
+                            "下载已暂停/取消，yt-dlp 进程已终止",
+                        );
+                        return;
+                    }
+                    Ok(outcome) => (outcome.success, outcome.stderr),
                     Err(error) => {
                         fail(event_tx, &request.task_id, &request.attempt_id, error);
                         return;
@@ -519,8 +683,20 @@ fn handle_request(request: StartRequest, event_tx: &Sender<WorkerEvent>) {
     };
 
     if success {
+        if running.cancelled.load(Ordering::SeqCst) {
+            log(
+                event_tx,
+                &request.task_id,
+                "下载已暂停/取消，未提交成品",
+            );
+            return;
+        }
+        let mut output_path = None;
         match finalize_output(&out_dir, &request.file_name_hint, &ffprobe_bin) {
-            Ok(summary) => log(event_tx, &request.task_id, summary),
+            Ok((summary, path)) => {
+                output_path = Some(path.to_string_lossy().to_string());
+                log(event_tx, &request.task_id, summary);
+            }
             Err(error) => log(
                 event_tx,
                 &request.task_id,
@@ -530,6 +706,7 @@ fn handle_request(request: StartRequest, event_tx: &Sender<WorkerEvent>) {
         let _ = event_tx.send(WorkerEvent::Completed {
             task_id: request.task_id.clone(),
             attempt_id: request.attempt_id.clone(),
+            output_path,
         });
     } else {
         let (_, error) = classify_ytdlp_stderr(&stderr_text);
@@ -578,6 +755,61 @@ mod tests {
         let failure = failure.expect("worker must report a terminal failure");
         assert_eq!(failure.code, ErrorCode::ToolUnavailable);
         assert!(failure.message.contains("COMPONENT_LOCK"));
+    }
+
+    #[test]
+    fn cancel_before_start_skips_queued_request_without_failing_task() {
+        let (handle, events) = spawn_worker();
+        handle.cancel("task-skip", "att-skip");
+        handle.start(StartRequest {
+            task_id: "task-skip".to_string(),
+            attempt_id: "att-skip".to_string(),
+            page_url: "https://youtu.be/l7sCL3geF0U".to_string(),
+            file_name_hint: "skip.mp4".to_string(),
+            output_dir: None,
+            media_intent: None,
+            request_headers: RequestHeaders::default(),
+        });
+        let mut saw_skip_log = false;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while std::time::Instant::now() < deadline {
+            match events.recv_timeout(std::time::Duration::from_millis(200)) {
+                Ok(WorkerEvent::Log { message, .. }) if message.contains("跳过排队") => {
+                    saw_skip_log = true;
+                    break;
+                }
+                Ok(WorkerEvent::Failed { .. }) => panic!("cancelled request must not emit Failed"),
+                Ok(_) => continue,
+                Err(_) => continue,
+            }
+        }
+        assert!(saw_skip_log, "worker must skip a pre-cancelled queued request");
+    }
+
+    #[test]
+    fn kill_process_tree_terminates_a_child_process() {
+        #[cfg(windows)]
+        let mut child = Command::new("cmd")
+            .args(["/C", "ping -n 30 127.0.0.1 > nul"])
+            .spawn()
+            .expect("spawn ping");
+        #[cfg(unix)]
+        let mut child = Command::new("sleep").arg("30").spawn().expect("spawn sleep");
+        let pid = child.id();
+        kill_process_tree(pid);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut exited = false;
+        while std::time::Instant::now() < deadline {
+            if let Ok(Some(_)) = child.try_wait() {
+                exited = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        if !exited {
+            let _ = child.kill();
+        }
+        assert!(exited, "kill_process_tree must terminate pid {}", pid);
     }
 
     #[test]
@@ -651,7 +883,7 @@ mod tests {
         std::fs::write(root.join(format!("{}.webm", stem)), b"merged").unwrap();
         std::fs::write(root.join("unrelated.txt"), b"keep").unwrap();
 
-        let summary = finalize_output(
+        let (summary, final_path) = finalize_output(
             &root,
             "youtube_x.mp4",
             Path::new("C:/nonexistent/ffprobe.exe"),
@@ -659,6 +891,7 @@ mod tests {
         .expect("finalize must find merged output");
         assert!(summary.contains("音轨: 无"), "summary={}", summary);
         assert!(summary.contains("已清理 2 个中间文件"), "summary={}", summary);
+        assert_eq!(final_path, root.join(format!("{}.webm", stem)));
         assert!(!root.join(format!("{}.f399.mp4", stem)).exists());
         assert!(!root.join(format!("{}.f251.webm", stem)).exists());
         assert!(root.join(format!("{}.webm", stem)).exists());
