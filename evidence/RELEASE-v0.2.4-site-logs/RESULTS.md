@@ -40,3 +40,10 @@
 - 修复（`0e6b281`）：header 值脱敏吞到下一个 argv flag 或行尾；测试只断言闸门路径的 `result` 行。CI run `49727076243` 4/4 success。
 - v0.2.4 release（run `49721115511`）虽 success，但构建自 `a4174a6`，含脱敏 bug。已打 `v0.2.5` 重发修复版，release run `49728097436`。
 - **结论：以 v0.2.5 为准，v0.2.4 的 zip 不要再用。**
+
+## v0.2.5 定版验证（2026-12-16）
+
+- CI run `49727076243` 4/4 success；Release run `49728097436` success，发布 `v0.2.5`。
+- zip 210,424,179 B，SHA-256 `5969056496bbb4c8980167ab74710e93b87a0d8afd73f5a1658828f6900bcf78`，包内 exe 7,358,464 B。
+- 发布包真机：headless 提交真实 Shorts，生成 `state/logs/{README.txt,index.jsonl,session-task-1-att-1.jsonl}`；session 为 meta×1 / stdout×6 / stderr×4 / result×1；result 错误码 `AuthRejected`；meta.network `direct_connection=true`、`child_env_cleared=true`、`system_proxy.enabled=false/server=127.0.0.1:4546`。
+- 最终以 v0.2.5 为准。
