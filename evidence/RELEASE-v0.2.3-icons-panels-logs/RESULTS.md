@@ -28,3 +28,13 @@
 - zip `rustcatch-win64-portable-unsigned-test.zip` 210,404,874 B，SHA-256 `a81056a9227b9e08623ea1d9fb5543293f49c71bfa69991cc849e4dc1485741b`。
 - 包内核对：扩展图标与新 v3 文件字节数一致（16=805 / 32=2407 / 48=4462 / 128=23534）；`rustcatch.exe` 7,304,192 B；`COMPONENT_LOCK.status=resolved_verified`。
 - 发布包真机截图 `rel_ui.png`：窗口 915×597，标题栏新图标为蓝紫渐变双箭头，中文与 9 个工具栏按钮正常。
+
+## 真实 Shorts 地址实测（2026-12-16）
+
+- 地址：`https://www.youtube.com/shorts/110LKKEXajs?feature=share`（齐哥提供）。
+- 环境：v0.2.3 发布包 headless，`COMPONENT_LOCK.status=resolved_verified`，输出到 `C:/Users/admin/rc-test/shorts-test/out`。
+- **接收成功**：`add --url ... --human` 返回 `ok task_id=task-1`、`started=true`、`source_kind=page_url`，URL 原样（含 `?feature=share`）落进任务记录。
+- **下载失败**：`wait task-1` 终态 `Failed`、`error_code=AuthRejected`、`bytes_received=0`、`artifact_paths=[]`，输出目录空。
+- 失败链（全部落盘 `rustcatch.log`）：组件校验通过 → yt-dlp 启动 → 解析 Shorts URL → `Downloading tv samsung player API JSON` / `visionos player API JSON` → `HTTP Error 403: Forbidden` → `Requested format is not available`。
+- 对照实验：同一发布包 yt-dlp 直跑 `--js-runtimes deno:<绝对路径> --list-formats`，同样只有 `sb0/sb1/sb2` storyboard 图片格式，无音视频格式。确认是 YouTube 对本机出口 IP 的 403 反爬，不是程序或参数问题。
+- 结论：程序链路（接收、任务创建、组件校验、受控调用、日志、错误分类）全部正常；YouTube 视频流因站点侧 403 拿不到。需要浏览器 Cookie / PO token 或换可用出口才可能下载，本版不承诺。
