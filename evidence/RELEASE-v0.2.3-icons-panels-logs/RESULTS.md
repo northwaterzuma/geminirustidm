@@ -38,3 +38,12 @@
 - 失败链（全部落盘 `rustcatch.log`）：组件校验通过 → yt-dlp 启动 → 解析 Shorts URL → `Downloading tv samsung player API JSON` / `visionos player API JSON` → `HTTP Error 403: Forbidden` → `Requested format is not available`。
 - 对照实验：同一发布包 yt-dlp 直跑 `--js-runtimes deno:<绝对路径> --list-formats`，同样只有 `sb0/sb1/sb2` storyboard 图片格式，无音视频格式。确认是 YouTube 对本机出口 IP 的 403 反爬，不是程序或参数问题。
 - 结论：程序链路（接收、任务创建、组件校验、受控调用、日志、错误分类）全部正常；YouTube 视频流因站点侧 403 拿不到。需要浏览器 Cookie / PO token 或换可用出口才可能下载，本版不承诺。
+
+## 更正：Shorts 403 根因（2026-12-16）
+
+先前「出口 IP 被限」的判断错误，实测推翻：
+
+- 当前 shell 继承 `HTTP_PROXY=http://127.0.0.1:63773`（WorkBuddy 内部注入），用户浏览器走 `127.0.0.1:7897`（clash-verge）。两者出口不同，但把 yt-dlp 显式指向 `7897` 后仍 `HTTP 403`，只剩 sb0/sb1/sb2 storyboard。代理不是根因。
+- 逐个切 `player_client=web / mweb / tv_embedded / android`：web 无 403 但仍只有 storyboard；其余三种全部 403。浏览器同款 web 客户端也拿不到视频流。
+- `--cookies-from-browser edge/chrome` 失败：`Could not copy Chrome cookie database`（浏览器运行中锁库，且 Chrome 新版加密）。
+- 结论：浏览器已登录网页能播，靠的是浏览器内的会话凭证 + JS 挑战/PO token；yt-dlp 拿不到这套东西就不是「同一身份」。这不是程序 bug，也不是本机出口 IP 单独被封，是 yt-dlp 与 YouTube 当前的对抗状态。要突破必须提供导出的 Netscape 格式 Cookie 文件（浏览器扩展导出），并确认该浏览器里 Shorts 能正常播放。
