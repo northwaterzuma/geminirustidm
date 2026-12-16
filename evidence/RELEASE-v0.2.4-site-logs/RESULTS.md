@@ -31,3 +31,12 @@
 - 只记录下载 worker 与站点的交互；GUI 应用事件仍写 `state/rustcatch.log`。
 - 文件只追加不轮转，需自行清理。
 - 脱敏覆盖常见密钥形式；非常规自定义 header 名不做保证。
+
+## CI 修正与改版发布（v0.2.5）
+
+- v0.2.4 首次 CI run `49721100827` 3 个平台测试失败：新增的两个测试在 Linux/macOS/Windows CI 上暴露了本地 GNU target 没暴露的问题——
+  1. `redacts_cookie_header` 只脱敏到第一个空格，`Cookie: session=abc123` 的值残留在日志里（**真 bug，影响日志脱敏**）；
+  2. `site_log_is_written` 断言组件闸门失败路径也有 `meta` 行，但 meta 在 yt-dlp spec 构造后才写，闸门拒绝时只有 `result`。
+- 修复（`0e6b281`）：header 值脱敏吞到下一个 argv flag 或行尾；测试只断言闸门路径的 `result` 行。CI run `49727076243` 4/4 success。
+- v0.2.4 release（run `49721115511`）虽 success，但构建自 `a4174a6`，含脱敏 bug。已打 `v0.2.5` 重发修复版，release run `49728097436`。
+- **结论：以 v0.2.5 为准，v0.2.4 的 zip 不要再用。**

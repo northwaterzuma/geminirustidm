@@ -476,3 +476,10 @@ build --release 均完成。证据：GitHub Actions run 页面。上一个稳定
 - `runner.rs` 新增 `spawn_worker_with_log_dir`，`service.rs` 生产路径接入；CLI.md 补章节；workspace 测试全绿。
 - 真机验证：真实 Shorts 地址生成完整日志，result 带 AuthRejected 真实错误，meta 显示 direct_connection=true。
 - 证据：`evidence/RELEASE-v0.2.4-site-logs/RESULTS.md`。
+
+### v0.2.4 → v0.2.5 修正（2026-12-16）
+
+- v0.2.4 CI 失败暴露真 bug：`redact_header` 遇带空格的 Cookie 值只脱敏第一段，Cookie 内容残留在站点日志里。修复为吞到下一个 argv flag 或行尾。
+- 另一处是测试断言错误（组件闸门失败路径不应断言 meta）。修复后 CI run `49727076243` 4/4 success。
+- v0.2.4 release 包构建自旧提交，含脱敏 bug，已作废；改打 `v0.2.5` 重发。
+- 定版提交 `0e6b281`，tag `v0.2.5`。后续以 v0.2.5 为准。
