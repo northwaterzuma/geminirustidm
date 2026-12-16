@@ -123,8 +123,12 @@ fn redact_header(input: &str, marker: &str) -> String {
         let after = &rest[pos + marker.len()..];
         let after = after.strip_prefix(':').unwrap_or(after);
         result.push_str(": <redacted>");
-        // Consume until a whitespace boundary (or end), preserving the boundary.
-        let consumed = after.find(char::is_whitespace).unwrap_or(after.len());
+        // A header value may contain spaces ("Cookie: a=1; b=2"). Consume
+        // until the next argv flag (` --`) or end of line, preserving it.
+        let consumed = after
+            .find(" --")
+            .or_else(|| after.find('\n'))
+            .unwrap_or(after.len());
         rest = &after[consumed..];
     }
     result

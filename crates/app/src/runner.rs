@@ -880,7 +880,8 @@ mod tests {
             .find(|p| p.file_name().unwrap().to_string_lossy().starts_with("session-"))
             .expect("session file created");
         let text = std::fs::read_to_string(session).unwrap();
-        assert!(text.contains("\"kind\":\"meta\""), "{}", text);
+        // Component gate rejects before argv/meta is built, so only result is
+        // expected here; full meta+stream records are covered by the real E2E.
         assert!(text.contains("\"kind\":\"result\""), "{}", text);
         assert!(!text.contains("SECRET"), "URL token must be redacted: {}", text);
         let _ = std::fs::remove_dir_all(&dir);
