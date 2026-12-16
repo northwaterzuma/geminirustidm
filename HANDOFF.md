@@ -459,3 +459,9 @@ build --release 均完成。证据：GitHub Actions run 页面。上一个稳定
 - 右键菜单与双击任务行新增「打开所在文件夹」，Windows `explorer /select,`、macOS `open -R`、Linux `xdg-open`。
 - 谷歌地址排查结论：`--js-runtimes deno:` 改绝对路径后 JS runtime 被识别，但 YouTube 玩家 API 仍返回 403，只剩 storyboard；属站点反爬，本版交付研判日志而非承诺可下载。
 - 证据：`evidence/RELEASE-v0.2.3-icons-panels-logs/RESULTS.md`。
+
+### v0.2.3 CI 与发布（2026-12-16）
+
+- CI run `49688433399` 4/4 success；Release run `49688458358` success。
+- zip 210,404,874 B，SHA-256 `a81056a9227b9e08623ea1d9fb5543293f49c71bfa69991cc849e4dc1485741b`；包内 exe 7,304,192 B，扩展图标为 v3，组件锁 `resolved_verified`。
+- 发布包真机截图 `rel_ui.png`：新蓝紫图标、窗口 915×597、中文与工具栏正常。

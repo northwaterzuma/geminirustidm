@@ -21,3 +21,10 @@
 - YouTube 403 是站点侧反爬，未承诺本版能下载；本版交付的是可研判日志 + 正确的 deno 路径。用户可查看 `%LOCALAPPDATA%\RustCatch\state\rustcatch.log` 定位具体失败点。
 - 「打开所在文件夹」通过代码路径与跨平台实现验证，未做 GUI 自动点击（explorer 属外部进程）；路径含逗号时拒绝选中并提示。
 - 面板可拖动基于 egui `resizable` API 与 width_range 设置，未做人工拖拽录制；本机 `PrintWindow` 对右侧/底部面板捕获不完整，齐哥已目视确认实际存在。
+
+## CI 与发布（v0.2.3）
+
+- 提交 `58de48d`，tag `v0.2.3`。CI run `49688433399` 4/4 success；Release run `49688458358` success。
+- zip `rustcatch-win64-portable-unsigned-test.zip` 210,404,874 B，SHA-256 `a81056a9227b9e08623ea1d9fb5543293f49c71bfa69991cc849e4dc1485741b`。
+- 包内核对：扩展图标与新 v3 文件字节数一致（16=805 / 32=2407 / 48=4462 / 128=23534）；`rustcatch.exe` 7,304,192 B；`COMPONENT_LOCK.status=resolved_verified`。
+- 发布包真机截图 `rel_ui.png`：窗口 915×597，标题栏新图标为蓝紫渐变双箭头，中文与 9 个工具栏按钮正常。
