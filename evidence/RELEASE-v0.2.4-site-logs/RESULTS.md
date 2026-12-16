@@ -58,3 +58,9 @@
   - `<exe 目录>/logs/{README.txt,index.jsonl,session-task-1-att-1.jsonl}` 正常生成。
   - `<state_dir>/logs/` 不存在——确认不再写 %LOCALAPPDATA%。
 - workspace 测试全绿。以 v0.2.6 为准。
+
+### v0.2.6 正式包核验（2026-12-16）
+
+- CI run `49729525099` 4/4 success；Release run `49730418343` success。
+- zip 210,423,896 B，SHA-256 `024b938b5d4b61e0d3cd8925157a29a744c95d82eae4e100ee3e744aeedfc109`，exe 7,358,464 B。
+- 正式包真机：exe 同级 `logs/` 生成三文件，`<state_dir>/logs/` 不存在；session 为 meta×1/stdout×7/stderr×6/result×1；result 错误码 `AuthRejected`。
