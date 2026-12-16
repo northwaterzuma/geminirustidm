@@ -23,9 +23,16 @@
 - 首帧：`--bench-ui` 实测 `first_frame_ms: 154`（本机 release、GNU target，冷启动到首帧）。
 - 视觉核对：`ui_light_v10.png` 中中文正常、5 个菜单按钮与 9 个工具栏按钮均完整可见、分类列表（含「选项 / 主题」）完整、任务表三行与状态徽标/进度条正常渲染。
 
+## 发布与 CI（v0.2.2）
+
+- 提交：`f327e0d`；tag `v0.2.2`。
+- 主 CI run `49679982403`：4/4 success（Contract Schema & Offline Protocol Suite、Ubuntu、macOS、Windows）。
+- 发布流水线 run `49679994914`：success；资产 `rustcatch-win64-portable-unsigned-test.zip` 210,427,368 B，SHA-256 `1f339ef0731972b95b99e3bf42fd8879bc6fad51441f56f9b558fc2a1ead888c`。
+- 发布包核对：包内 `rustcatch.exe` 7,307,264 B（MSVC，v0.2.1 为 7,188,992 B，+1.6%）；字符串含 `msyh.ttc` 与 `RustCatchBold`，不含 `NotoSansSC`；根目录含 `CLI.md`，无 `rustcatch-mcp.exe`。
+- 发布包真机运行：解压后启动 `--bench-ui`，输出 `font_report: regular=Some("C:\\Windows\\Fonts\\msyh.ttc") bold=Some("C:\\Windows\\Fonts\\msyhbd.ttc")`、`first_frame_ms: 268`；截图 `release_ui.png` 确认菜单、分类、按钮、空状态全部为正常汉字，9 个工具栏按钮完整可见。
+
 ## 证据边界
 
 - 本机 OpenGL 窗口的 `PrintWindow` 捕获不保证与 eframe framebuffer 完全一致：右侧「任务详情」面板与底部状态栏未在捕获图中出现，代码路径存在且已在 `show_window()` 中无条件调用，需在有桌面会话的环境人工目视复核。
 - 深色主题、Toast、对话框通过同一 token/widget 路径渲染，代码与测试通过，但未逐项截图。
-- CI（MSVC）与 release 资产体积在本机无法构建验证，需以流水线结果为准；本证据只覆盖本地 GNU target。
 - 未重跑真实站点下载；本改动只涉及绘制层与入口，下载/CLI/持久化链路沿用 v0.2.1 已验证行为。

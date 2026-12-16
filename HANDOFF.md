@@ -443,3 +443,9 @@ build --release 均完成。证据：GitHub Actions run 页面。上一个稳定
 - 1280x720 / 150% 缩放下修正窗口与 framebuffer 比例：启用 per-monitor DPI awareness，首帧按 `native_pixels_per_point` 设置 egui `zoom_factor`；工具栏改自动换行，表格最小宽度从 646pt 压缩到 396pt。
 - 同工具链体积对比（GNU target）：v0.2.1 基线 18,924,375 B → 本版 16,987,001 B（-1,937,374 B / -10.2%）；`--bench-ui` 首帧 154ms；workspace 测试全绿。
 - 证据：`evidence/RELEASE-v0.2.2-egui-ui/RESULTS.md`。边界：本机 `PrintWindow` 捕获未显示右侧详情面板与底部状态栏，需在有桌面会话环境人工目视复核；MSVC release 资产以 CI 结果为准。
+
+### v0.2.2 CI 与发布（2026-12-16）
+
+- 提交 `f327e0d`，tag `v0.2.2` 已推送。CI run `49679982403` 4/4 success；Release run `49679994914` success。
+- zip 210,427,368 B，SHA-256 `1f339ef0731972b95b99e3bf42fd8879bc6fad51441f56f9b558fc2a1ead888c`；包内 `rustcatch.exe` 7,307,264 B（MSVC），含系统微软雅黑加载代码、无内嵌 Noto、无 MCP、`CLI.md` 在根目录。
+- 发布包真机截图 `release_ui.png` 中文正常，9 个工具栏按钮完整可见；`first_frame_ms: 268`。
