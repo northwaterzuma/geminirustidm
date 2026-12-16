@@ -94,8 +94,8 @@ fn main() -> eframe::Result<()> {
     let background = args.iter().any(|arg| arg == "--background");
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("RustCatch Download Manager")
-        .with_inner_size([1024.0, 640.0])
-        .with_min_inner_size([720.0, 420.0])
+        .with_inner_size([900.0, 560.0])
+        .with_min_inner_size([680.0, 400.0])
         .with_visible(!background);
     if let Some(icon) = window_icon() {
         viewport = viewport.with_icon(icon);

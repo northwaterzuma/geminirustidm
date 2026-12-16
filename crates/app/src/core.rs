@@ -311,12 +311,20 @@ impl AppCore {
     }
 
     pub fn push_log(&mut self, level: LogLevel, task_id: &str, message: impl Into<String>) {
-        self.log_lines.push(LogLine {
-            time: chrono::Local::now().format("%H:%M:%S").to_string(),
+        let line = LogLine {
+            time: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
             level,
             task_id: task_id.to_string(),
             message: message.into(),
-        });
+        };
+        // Append every line to <state_dir>/rustcatch.log for post-mortem
+        // debugging (yt-dlp stdout/stderr, failure classification). The UI
+        // buffer stays capped; the on-disk log is append-only and never fails
+        // the caller.
+        if let Ok(json) = serde_json::to_string(&line) {
+            self.store.append_log_line(&json);
+        }
+        self.log_lines.push(line);
         if self.log_lines.len() > 500 {
             self.log_lines.remove(0);
         }
@@ -987,6 +995,21 @@ mod tests {
         );
         let persisted = std::fs::read_to_string(dir.join("tasks.json")).unwrap();
         assert!(persisted.contains("playlist.m3u8?sign=s"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn push_log_appends_json_line_to_disk() {
+        let dir = temp_dir("log-file");
+        let mut core = core_in(&dir);
+        core.push_log(LogLevel::Error, "task-9", "ytdlp failed 403");
+        let text = std::fs::read_to_string(dir.join("rustcatch.log")).unwrap();
+        let line = text.lines().last().unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(line).unwrap();
+        assert_eq!(parsed["task_id"], "task-9");
+        assert_eq!(parsed["level"], "error");
+        assert_eq!(parsed["message"], "ytdlp failed 403");
+        assert!(parsed["time"].as_str().unwrap().contains('-'));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1,0 +1,23 @@
+# v0.2.3 图标 / 面板 / 日志 / 打开文件夹验收
+
+## 用户诉求与落地
+
+1. **换图标**：`video_downloader_icons_v3.zip`（蓝紫渐变双箭头）已替换 `assets/icons/`（app.ico / icns / 24/64/256/512/1024 PNG）与 `extension/icon-16/32/48/128.png`。桌面窗口标题栏截图确认新图标生效。
+2. **面板拖不过来 / 显示不全**：左右 `SidePanel` 原用 `exact_width`（min=max 锁死，无法拖动）。改为 `resizable(true)` + `default/min/max_width`：左 156/120/280，右 228/180/380。
+3. **窗口太大**：`with_inner_size` 1024×640 → 900×560，`with_min_inner_size` 720×420 → 680×400。实测窗口外框 915×597。
+4. **谷歌地址下载失败 / 研判日志**：新增追加式 `<state_dir>/rustcatch.log`，每行 JSON（`time/level/task_id/message`）；yt-dlp 原始 stdout/stderr 与错误分类全部落盘，跨重启可查。CLI.md 同步说明。
+5. **下载完成打开文件夹**：右键菜单新增「打开所在文件夹」；任务行双击也触发。Windows `explorer /select,<成品>`，macOS `open -R`，Linux `xdg-open` 目录；无成品时打开任务输出目录。
+6. **yt-dlp JS runtime 路径**：`--js-runtimes deno:<path>` 改为绝对路径，避免 yt-dlp 静默判定「No supported JavaScript runtime」。
+
+## 验证
+
+- `cargo test --workspace --no-fail-fast` 全绿，新增 `push_log_appends_json_line_to_disk` 通过。
+- 本地构建 headless 实例提交 YouTube 地址，`rustcatch.log` 完整记录失败链：任务提交 → worker 启动 → 组件闸门拒绝（本地未解析 COMPONENT_LOCK）→ 错误码，验证研判可用。
+- 发布包 yt-dlp（2026.12.12）实测 YouTube `dQw4w9WgXcQ`：带 Windows 原生绝对路径 `--js-runtimes deno:C:\...\deno.exe` 后，「No supported JavaScript runtime」警告消失，deno 被识别；但玩家 API 仍 `HTTP Error 403`，只剩 storyboard 格式。
+- 新 GUI 截图 `ui_v023.png`：窗口 915×597，新图标、中文、9 个工具栏按钮、分类栏、任务区均正常。
+
+## 证据边界
+
+- YouTube 403 是站点侧反爬，未承诺本版能下载；本版交付的是可研判日志 + 正确的 deno 路径。用户可查看 `%LOCALAPPDATA%\RustCatch\state\rustcatch.log` 定位具体失败点。
+- 「打开所在文件夹」通过代码路径与跨平台实现验证，未做 GUI 自动点击（explorer 属外部进程）；路径含逗号时拒绝选中并提示。
+- 面板可拖动基于 egui `resizable` API 与 width_range 设置，未做人工拖拽录制；本机 `PrintWindow` 对右侧/底部面板捕获不完整，齐哥已目视确认实际存在。

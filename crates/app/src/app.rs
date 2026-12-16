@@ -255,7 +255,10 @@ impl eframe::App for RustCatchDesktopApp {
         });
 
         egui::SidePanel::left("idm_categories")
-            .exact_width(160.0)
+            .resizable(true)
+            .default_width(156.0)
+            .min_width(120.0)
+            .max_width(280.0)
             .show(ctx, |ui| {
                 card(&theme).show(ui, |ui| {
                     section(ui, &theme, "分类");
@@ -296,7 +299,10 @@ impl eframe::App for RustCatchDesktopApp {
             });
 
         egui::SidePanel::right("idm_details")
-            .exact_width(230.0)
+            .resizable(true)
+            .default_width(228.0)
+            .min_width(180.0)
+            .max_width(380.0)
             .show(ctx, |ui| {
                 card(&theme).show(ui, |ui| {
                     section(ui, &theme, "任务详情");
@@ -449,12 +455,20 @@ impl eframe::App for RustCatchDesktopApp {
                                                 self.selected_task_ids = vec![task_id.clone()];
                                             }
                                         }
+                                        if response.double_clicked() {
+                                            // Double-click a finished row to reveal its file.
+                                            self.selected_task_ids = vec![task_id.clone()];
+                                            action = Some(AppAction::OpenFolder);
+                                        }
                                         response.context_menu(|ui| {
                                             if ui.button("恢复").clicked() {
                                                 action = Some(AppAction::ResumeSelected);
                                             }
                                             if ui.button("停止").clicked() {
                                                 action = Some(AppAction::StopSelected);
+                                            }
+                                            if ui.button("打开所在文件夹").clicked() {
+                                                action = Some(AppAction::OpenFolder);
                                             }
                                             if ui.button("下载信息").clicked() {
                                                 action = Some(AppAction::OpenDownloadInfo);

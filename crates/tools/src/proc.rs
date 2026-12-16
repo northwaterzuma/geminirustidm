@@ -118,9 +118,13 @@ pub fn build_ytdlp_command(
             args.push(format!("Cookie: {}", cookie));
         }
     }
+    // yt-dlp's EJS runtime probe resolves this value against the Windows
+    // filesystem; a relative or mixed-separator path makes it silently report
+    // "No supported JavaScript runtime" and YouTube falls back to storyboards.
+    let deno_abs = std::path::absolute(deno_bin).unwrap_or_else(|_| deno_bin.to_path_buf());
     args.extend([
         "--js-runtimes".to_string(),
-        format!("deno:{}", deno_bin.to_string_lossy()),
+        format!("deno:{}", deno_abs.to_string_lossy()),
         "-f".to_string(),
         format_expr.to_string(),
         "-o".to_string(),

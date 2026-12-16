@@ -44,6 +44,7 @@ pub enum AppAction {
     OpenAddUrl,
     PrepareAddUrl(String),
     OpenDownloadInfo,
+    OpenFolder,
     StartQueue,
     StopQueue,
     ResumeSelected,
@@ -342,6 +343,53 @@ impl RustCatchDesktopApp {
         self.status_message = format!("已打开下载信息: {}", task_id);
     }
 
+    /// Reveals the finished artifact in the OS file manager. With a concrete
+    /// artifact path we select the file itself; otherwise we open the task's
+    /// output directory. Works for both double-click and the context menu.
+    pub fn open_folder_for_selected(&mut self) {
+        let task_id = self
+            .selected_task_ids
+            .first()
+            .cloned()
+            .or_else(|| self.last_task_id.clone());
+        let Some(task_id) = task_id else {
+            self.status_message = "请先选择一个任务，再打开所在文件夹".to_string();
+            return;
+        };
+        let (artifact, directory) = {
+            let core = crate::core::lock_core(&self.core);
+            let Some(task) = core.coordinator.tasks.get(&task_id) else {
+                self.status_message = format!("任务不存在: {}", task_id);
+                return;
+            };
+            let artifact = task
+                .owned_artifact_paths
+                .iter()
+                .rev()
+                .find(|p| std::path::Path::new(p).exists())
+                .cloned();
+            let directory = task
+                .output
+                .directory_ref
+                .clone()
+                .filter(|d| std::path::Path::new(d).is_dir())
+                .unwrap_or_else(|| core.effective_download_dir());
+            (artifact, directory)
+        };
+
+        let target = artifact.clone().unwrap_or_else(|| directory.clone());
+        match reveal_in_file_manager(&target, artifact.is_some()) {
+            Ok(()) => {
+                self.status_message = format!("已打开所在文件夹: {}", target);
+                self.push_log(LogLevel::Info, &task_id, format!("打开文件夹: {}", target));
+            }
+            Err(message) => {
+                self.status_message = message.clone();
+                self.push_log(LogLevel::Error, &task_id, &message);
+            }
+        }
+    }
+
     pub fn control_selected(&mut self, op: ControlOp, label: &str) {
         if self.selected_task_ids.is_empty() {
             self.status_message = format!("请先选择任务，再执行“{}”", label);
@@ -442,6 +490,7 @@ impl RustCatchDesktopApp {
                 }
             }
             AppAction::OpenDownloadInfo => self.open_download_info_for_selected(),
+            AppAction::OpenFolder => self.open_folder_for_selected(),
             AppAction::StartQueue => self.set_queue_running(true),
             AppAction::StopQueue => self.set_queue_running(false),
             AppAction::ResumeSelected => self.control_selected(ControlOp::Resume, "恢复"),
@@ -527,4 +576,55 @@ impl Default for RustCatchDesktopApp {
             last_task_id: None,
         }
     }
+}
+
+/// Opens the OS file manager at `path`: selects the file when `select_file`
+/// is true, otherwise opens the folder itself. Spawns detached so the UI never
+/// blocks on the explorer process.
+fn reveal_in_file_manager(path: &str, select_file: bool) -> Result<(), String> {
+    use std::process::Command;
+
+    #[cfg(windows)]
+    {
+        if select_file {
+            // explorer /select, splits on commas, so reject commas in the path.
+            if path.contains(',') {
+                return Err(format!("路径含逗号，无法定位: {}", path));
+            }
+            Command::new("explorer")
+                .arg(format!("/select,{}", path))
+                .spawn()
+                .map_err(|err| format!("启动资源管理器失败: {}", err))?;
+        } else {
+            Command::new("explorer")
+                .arg(path)
+                .spawn()
+                .map_err(|err| format!("启动资源管理器失败: {}", err))?;
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if select_file {
+            Command::new("open").arg("-R").arg(path).spawn()
+        } else {
+            Command::new("open").arg(path).spawn()
+        }
+        .map_err(|err| format!("打开 Finder 失败: {}", err))?;
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        let dir = if select_file {
+            std::path::Path::new(path)
+                .parent()
+                .map(|p| p.to_path_buf())
+                .unwrap_or_else(|| std::path::PathBuf::from(path))
+        } else {
+            std::path::PathBuf::from(path)
+        };
+        Command::new("xdg-open")
+            .arg(dir)
+            .spawn()
+            .map_err(|err| format!("打开文件管理器失败: {}", err))?;
+    }
+    Ok(())
 }

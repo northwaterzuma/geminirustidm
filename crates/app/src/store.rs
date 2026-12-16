@@ -281,6 +281,26 @@ impl StateStore {
             .map_err(|err| format!("序列化设置失败: {}", err))?;
         atomic_write(&path, &bytes, None)
     }
+
+    /// Path of the append-only human-readable diagnostic log.
+    pub fn log_path(&self) -> Option<PathBuf> {
+        self.dir.as_ref().map(|dir| dir.join("rustcatch.log"))
+    }
+
+    /// Appends one line to `rustcatch.log`. Never rotates or fails the caller:
+    /// logging must not break a download. Callers keep the in-memory buffer for UI.
+    pub fn append_log_line(&self, line: &str) {
+        let Some(path) = self.log_path() else {
+            return;
+        };
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            let _ = writeln!(file, "{}", line);
+        }
+    }
 }
 
 fn read_persisted(path: &Path, warnings: &mut Vec<String>) -> Option<PersistedTasks> {

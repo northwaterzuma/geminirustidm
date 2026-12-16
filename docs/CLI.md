@@ -149,6 +149,7 @@ state/instance.lock    单实例文件锁（std File::try_lock）
 state/tasks.json       任务快照：tasks / task_by_idem / tombstones / 计数器
 state/tasks.json.bak   上一次状态变更快照（损坏回退）
 state/settings.json    download_dir / close_to_tray
+state/rustcatch.log    追加式诊断日志（每行一个 JSON：time/level/task_id/message）
 ```
 - 写入方式：临时文件 → fsync → rename 覆盖；任务状态变更与设置**立即同步落盘**。
 - 字节进度只会标脏，由后台线程每 **3 秒**节流落盘；完成/失败/暂停/取消/退出立即落盘。
@@ -168,6 +169,8 @@ state/settings.json    download_dir / close_to_tray
 ## 8. 已知限制
 
 - worker 当前串行执行：同时提交多个任务按提交顺序依次下载。
-- 日志是内存环，重启后清空；不持久化。
+- GUI 内存日志是 500 行环，重启后清空；但每次 `push_log` 同时追加一行 JSON 到
+  `<state_dir>/rustcatch.log`，含 yt-dlp 原始 stdout/stderr 与错误分类，可跨重启研判。
+  该文件只追加不轮转，长期运行需自行清理。日志写入失败不影响下载。
 - `delete-files` 只处理任务记录中的成品路径，不扫描目录猜测文件。
 - `wait` 是客户端轮询，不占用桌面端命令处理线程。

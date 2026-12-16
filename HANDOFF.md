@@ -449,3 +449,13 @@ build --release 均完成。证据：GitHub Actions run 页面。上一个稳定
 - 提交 `f327e0d`，tag `v0.2.2` 已推送。CI run `49679982403` 4/4 success；Release run `49679994914` success。
 - zip 210,427,368 B，SHA-256 `1f339ef0731972b95b99e3bf42fd8879bc6fad51441f56f9b558fc2a1ead888c`；包内 `rustcatch.exe` 7,307,264 B（MSVC），含系统微软雅黑加载代码、无内嵌 Noto、无 MCP、`CLI.md` 在根目录。
 - 发布包真机截图 `release_ui.png` 中文正常，9 个工具栏按钮完整可见；`first_frame_ms: 268`。
+
+## 用户反馈批次（2026-12-16，v0.2.3）
+
+- v3 图标包（蓝紫双箭头）替换桌面 app.ico/icns/各尺寸 PNG 与扩展四档图标；截图确认窗口标题栏生效。
+- 面板拖不动：左右 SidePanel 从 `exact_width` 改为 `resizable + default/min/max_width`（左 156/120/280，右 228/180/380）。
+- 窗口缩小：1024×640 → 900×560（min 680×400），实测外框 915×597。
+- 新增追加式诊断日志 `<state_dir>/rustcatch.log`（JSON 行，含 yt-dlp 原始输出与错误分类），CLI.md 同步；GUI 内存环仍 500 行。
+- 右键菜单与双击任务行新增「打开所在文件夹」，Windows `explorer /select,`、macOS `open -R`、Linux `xdg-open`。
+- 谷歌地址排查结论：`--js-runtimes deno:` 改绝对路径后 JS runtime 被识别，但 YouTube 玩家 API 仍返回 403，只剩 storyboard；属站点反爬，本版交付研判日志而非承诺可下载。
+- 证据：`evidence/RELEASE-v0.2.3-icons-panels-logs/RESULTS.md`。
