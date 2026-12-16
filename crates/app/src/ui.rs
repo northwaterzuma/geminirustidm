@@ -115,6 +115,10 @@ pub struct RustCatchDesktopApp {
     pub dark_mode: bool,
     pub last_applied_dark: Option<bool>,
     pub toasts: ToastQueue,
+    /// Set by `--bench-ui` to print first-frame latency once.
+    pub bench_start: Option<std::time::Instant>,
+    /// One-time zoom normalisation for DPI-unaware viewport sizing.
+    pub dpi_normalized: bool,
     // UI-only state:
     pub selected_category: String,
     pub selected_task_ids: Vec<String>,
@@ -148,6 +152,8 @@ impl RustCatchDesktopApp {
             dark_mode: false,
             last_applied_dark: None,
             toasts: ToastQueue::default(),
+            bench_start: None,
+            dpi_normalized: false,
             selected_category: "所有下载 (All Downloads)".to_string(),
             selected_task_ids: Vec::new(),
             add_url_input: String::new(),
@@ -501,6 +507,8 @@ impl Default for RustCatchDesktopApp {
             dark_mode: false,
             last_applied_dark: None,
             toasts: ToastQueue::default(),
+            bench_start: None,
+            dpi_normalized: false,
             selected_category: "所有下载 (All Downloads)".to_string(),
             selected_task_ids: Vec::new(),
             add_url_input: String::new(),

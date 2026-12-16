@@ -37,6 +37,21 @@ fn short_url(url: &str, max: usize) -> String {
 
 impl eframe::App for RustCatchDesktopApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Some(started) = self.bench_start.take() {
+            eprintln!("first_frame_ms: {}", started.elapsed().as_millis());
+        }
+        if !self.dpi_normalized {
+            self.dpi_normalized = true;
+            // winit sized the viewport in physical pixels, so cancel egui's
+            // monitor scale; otherwise the framebuffer is 1.5x the window and
+            // the detail/status panes are clipped. zoom_factor persists while
+            // set_pixels_per_point gets overwritten by the native scale.
+            if let Some(native) = ctx.native_pixels_per_point() {
+                if native > 1.01 {
+                    ctx.set_zoom_factor(1.0 / native);
+                }
+            }
+        }
         let theme = Theme::for_mode(self.dark_mode);
         if self.last_applied_dark != Some(self.dark_mode) {
             apply_theme(ctx, theme);
@@ -200,10 +215,10 @@ impl eframe::App for RustCatchDesktopApp {
                 );
             });
             ui.separator();
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut self.add_url_input)
-                        .desired_width(280.0)
+                        .desired_width(210.0)
                         .hint_text("输入下载直链或视频页面地址"),
                 );
                 if primary_button(ui, &theme, "＋ 添加地址", toolbar.can_add) {
@@ -240,7 +255,7 @@ impl eframe::App for RustCatchDesktopApp {
         });
 
         egui::SidePanel::left("idm_categories")
-            .exact_width(196.0)
+            .exact_width(160.0)
             .show(ctx, |ui| {
                 card(&theme).show(ui, |ui| {
                     section(ui, &theme, "分类");
@@ -281,7 +296,7 @@ impl eframe::App for RustCatchDesktopApp {
             });
 
         egui::SidePanel::right("idm_details")
-            .exact_width(286.0)
+            .exact_width(230.0)
             .show(ctx, |ui| {
                 card(&theme).show(ui, |ui| {
                     section(ui, &theme, "任务详情");
@@ -393,11 +408,11 @@ impl eframe::App for RustCatchDesktopApp {
                     TableBuilder::new(ui)
                         .striped(true)
                         .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                        .column(Column::exact(84.0))
-                        .column(Column::remainder().at_least(180.0))
-                        .column(Column::exact(110.0))
-                        .column(Column::exact(92.0))
-                        .column(Column::exact(180.0))
+                        .column(Column::exact(68.0))
+                        .column(Column::remainder().at_least(100.0))
+                        .column(Column::exact(72.0))
+                        .column(Column::exact(60.0))
+                        .column(Column::exact(96.0))
                         .header(theme.header_height, |mut header| {
                             for title in ["状态", "名称", "进度", "大小", "来源"] {
                                 header.col(|ui| {
@@ -468,7 +483,7 @@ impl eframe::App for RustCatchDesktopApp {
                                     });
                                     row.col(|ui| {
                                         ui.label(
-                                            egui::RichText::new(short_url(&snap.source_display, 24))
+                                            egui::RichText::new(short_url(&snap.source_display, 8))
                                                 .small()
                                                 .color(theme.muted),
                                         );

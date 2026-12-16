@@ -125,7 +125,8 @@ pub fn heading_font(size: f32) -> FontId {
 }
 
 pub fn install_chinese_font(ctx: &eframe::egui::Context) {
-    let (fonts, _report) = build_font_definitions();
+    let (fonts, report) = build_font_definitions();
+    eprintln!("font_report: regular={:?} bold={:?}", report.regular, report.bold);
     ctx.set_fonts(fonts);
 }
 
@@ -136,6 +137,11 @@ mod tests {
     #[test]
     fn definitions_register_regular_and_named_bold_families() {
         let (fonts, report) = build_font_definitions();
+        #[cfg(windows)]
+        {
+            assert!(report.regular.as_deref().map(|p| p.contains("msyh.ttc")).unwrap_or(false), "regular={:?}", report);
+            assert!(report.bold.as_deref().map(|p| p.contains("msyhbd.ttc")).unwrap_or(false), "bold={:?}", report);
+        }
         if report.regular.is_some() {
             assert!(
                 fonts.families[&FontFamily::Proportional]
@@ -150,6 +156,18 @@ mod tests {
                 vec![BOLD_FAMILY.to_owned()]
             );
             assert_eq!(heading_font(20.0).family, FontFamily::Name(BOLD_FAMILY.into()));
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn system_yahei_faces_cover_cjk() {
+        use ab_glyph::Font;
+        for index in 0..2u32 {
+            let bytes = std::fs::read(r"C://Windows//Fonts//msyh.ttc").expect("msyh.ttc");
+            let font = ab_glyph::FontVec::try_from_vec_and_index(bytes, index).expect("parse face");
+            eprintln!("face {} glyphid 中={} 口={}", index, font.glyph_id('中').0, font.glyph_id('口').0);
+            assert_ne!(font.glyph_id('中').0, 0, "face {} should contain CJK", index);
         }
     }
 

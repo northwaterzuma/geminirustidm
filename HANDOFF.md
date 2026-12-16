@@ -433,3 +433,13 @@ build --release 均完成。证据：GitHub Actions run 页面。上一个稳定
 - v0.2.1：CI run `49672551174` 4/4 绿；Release run `49672575924` 成功，zip 210,372,817 B，SHA-256 `3a29985857bfc2525f45277d730d26a0c2a813d0dd9918cad39c2c179d97c95e`。发布包实测 `add → wait` 4 秒退出 0；后台窗口隐藏/第二实例唤出均通过 Win32 窗口枚举核对。
 - 证据：`evidence/RELEASE-v0.2.1-cli-bus/RESULTS.md`。
 - 下一步：改动二（egui 视觉重排 + Windows 系统微软雅黑字体，控制 exe 体积）待用户确认后启动。
+
+## 改动二：egui 视觉重排（2026-12-16，v0.2.2）
+
+用户决定：改动一验收通过后启动，不新增内嵌中文字体，不内嵌浏览器内核。
+
+- `ui_theme.rs`：主题 token 驱动颜色/间距/行高/字号，浅色与深色两套；`widgets.rs` 自绘卡片、徽标、进度条、Toast、空状态与按钮；`app.rs` 用 `egui_extras::TableBuilder` 虚拟化任务表并重排三栏布局。
+- `fonts.rs` 删除 2.1MB 内嵌字体子集，Windows 运行时加载系统微软雅黑 Regular/Bold；`main.rs` 首帧前实际调用 `install_chinese_font`（此前漏调用导致中文全为方框）。
+- 1280x720 / 150% 缩放下修正窗口与 framebuffer 比例：启用 per-monitor DPI awareness，首帧按 `native_pixels_per_point` 设置 egui `zoom_factor`；工具栏改自动换行，表格最小宽度从 646pt 压缩到 396pt。
+- 同工具链体积对比（GNU target）：v0.2.1 基线 18,924,375 B → 本版 16,987,001 B（-1,937,374 B / -10.2%）；`--bench-ui` 首帧 154ms；workspace 测试全绿。
+- 证据：`evidence/RELEASE-v0.2.2-egui-ui/RESULTS.md`。边界：本机 `PrintWindow` 捕获未显示右侧详情面板与底部状态栏，需在有桌面会话环境人工目视复核；MSVC release 资产以 CI 结果为准。

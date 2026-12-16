@@ -50,7 +50,25 @@ fn run_headless(state_dir: PathBuf) {
     std::thread::sleep(Duration::from_millis(100));
 }
 
+/// Without per-monitor awareness winit creates the viewport in raw physical
+/// pixels while egui still scales its framebuffer by the monitor factor. The
+/// result is a window whose right/bottom panes are clipped off screen.
+#[cfg(windows)]
+fn enable_dpi_awareness() {
+    use windows_sys::Win32::UI::HiDpi::{
+        SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    };
+    unsafe {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+}
+
+#[cfg(not(windows))]
+fn enable_dpi_awareness() {}
+
 fn main() -> eframe::Result<()> {
+    enable_dpi_awareness();
+    let started = std::time::Instant::now();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let state_dir = state_dir_from_args(&args);
     let _instance_lock = match mdm_app::single_instance::acquire(&state_dir) {
@@ -90,6 +108,9 @@ fn main() -> eframe::Result<()> {
         "RustCatch",
         native_options,
         Box::new(move |cc| {
+            // Install the OS CJK face before the first frame, otherwise egui
+            // renders every Chinese glyph as tofu (□□).
+            mdm_app::fonts::install_chinese_font(&cc.egui_ctx);
             let ctx = cc.egui_ctx.clone();
             let visible = Arc::new(std::sync::atomic::AtomicBool::new(!background));
             let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
@@ -127,6 +148,9 @@ fn main() -> eframe::Result<()> {
             }
             let mut app = RustCatchDesktopApp::new(core, service, visible);
             app.pending_hide = background;
+            if args.iter().any(|arg| arg == "--bench-ui") {
+                app.bench_start = Some(started);
+            }
             Ok(Box::new(app))
         }),
     )

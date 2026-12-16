@@ -32,6 +32,7 @@ uuid = { version = "1.10", features = ["v4", "serde"] }
 regex = "1.11"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "socks", "json"] }
 egui = "0.29"
+egui_extras = "0.29"
 eframe = "0.29"
 mdm-ipc = { path = "crates/ipc" }
 mdm-engine = { path = "crates/engine" }
