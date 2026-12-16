@@ -47,3 +47,14 @@
 - zip 210,424,179 B，SHA-256 `5969056496bbb4c8980167ab74710e93b87a0d8afd73f5a1658828f6900bcf78`，包内 exe 7,358,464 B。
 - 发布包真机：headless 提交真实 Shorts，生成 `state/logs/{README.txt,index.jsonl,session-task-1-att-1.jsonl}`；session 为 meta×1 / stdout×6 / stderr×4 / result×1；result 错误码 `AuthRejected`；meta.network `direct_connection=true`、`child_env_cleared=true`、`system_proxy.enabled=false/server=127.0.0.1:4546`。
 - 最终以 v0.2.5 为准。
+
+## v0.2.6 — 日志移到程序目录（2026-12-16）
+
+齐哥澄清：日志要像下载文件一样放在程序自身目录下，不要放 %LOCALAPPDATA%。
+
+- `runner.rs` 的 `install_root()` 改为 pub；`service.rs` 传 exe 目录给 worker 而非 state_dir。日志落在 `<exe 目录>/logs/`，`SiteLog::open` 仍在其下建 `logs/` 子目录逻辑不变。
+- 文档同步：CLI.md 明确 `<程序目录>/logs/`，README.txt 写明「Location: next to rustcatch.exe」。
+- 真机验证（v0.2.5 组件 + 新 exe，headless 真实 Shorts）：
+  - `<exe 目录>/logs/{README.txt,index.jsonl,session-task-1-att-1.jsonl}` 正常生成。
+  - `<state_dir>/logs/` 不存在——确认不再写 %LOCALAPPDATA%。
+- workspace 测试全绿。以 v0.2.6 为准。

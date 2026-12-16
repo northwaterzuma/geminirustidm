@@ -483,3 +483,9 @@ build --release 均完成。证据：GitHub Actions run 页面。上一个稳定
 - 另一处是测试断言错误（组件闸门失败路径不应断言 meta）。修复后 CI run `49727076243` 4/4 success。
 - v0.2.4 release 包构建自旧提交，含脱敏 bug，已作废；改打 `v0.2.5` 重发。
 - 定版提交 `0e6b281`，tag `v0.2.5`。后续以 v0.2.5 为准。
+
+### v0.2.6 日志位置修正（2026-12-16）
+
+- 齐哥要求日志放程序目录，不要 %LOCALAPPDATA%。`service.rs` 改为把 `install_root()`（exe 所在目录）传给 worker，日志落在 `<exe>/logs/`。
+- 真机验证：exe 旁 logs/ 生成三文件，state 目录无 logs。CLI.md/README.txt 同步。
+- 定版 tag `v0.2.6`。

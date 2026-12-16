@@ -232,7 +232,9 @@ fn load_manifest(root: &Path) -> Result<ComponentLockManifest, ErrorDetail> {
     })
 }
 
-fn install_root() -> PathBuf {
+/// Directory containing rustcatch.exe. Site logs live here so they sit next
+/// to the program, alongside the downloaded files, not in %LOCALAPPDATA%.
+pub fn install_root() -> PathBuf {
     std::env::current_exe()
         .ok()
         .and_then(|path| path.parent().map(Path::to_path_buf))

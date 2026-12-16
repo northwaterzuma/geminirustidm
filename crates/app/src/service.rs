@@ -39,8 +39,9 @@ impl AppService {
         wake: Arc<dyn Fn() + Send + Sync>,
         visible: Arc<AtomicBool>,
     ) -> Self {
-        // SiteLog::open appends LOG_DIR_NAME itself; pass the state dir root.
-        let (worker, events) = spawn_worker_with_log_dir(Some(state_dir.clone()));
+        // Logs live under <exe dir>/logs, next to the program and downloads —
+        // not under %LOCALAPPDATA%. SiteLog::open appends LOG_DIR_NAME.
+        let (worker, events) = spawn_worker_with_log_dir(Some(crate::runner::install_root()));
         let (store, load_warning) = match StateStore::open(&state_dir) {
             Ok(store) => (store, None),
             Err(err) => (

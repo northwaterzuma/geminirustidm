@@ -1,7 +1,7 @@
 //! Append-only site-conversation logs, one JSONL file per download attempt.
 //!
 //! Every byte yt-dlp exchanges with a site (stdout, stderr), plus the exact
-//! controlled argv and the network context, lands under `<state_dir>/logs/`.
+//! controlled argv and the network context, lands under `<exe dir>/logs/`.
 //! The UI's 500-line ring is a convenience; this directory is the forensic
 //! record an AI or a human reads after a failed download.
 //!
@@ -26,11 +26,11 @@ pub struct SiteLog {
 }
 
 impl SiteLog {
-    /// Opens (creating if needed) `<state_dir>/logs/session-<attempt>.jsonl`.
-    /// Returns an inert writer when `state_dir` is unavailable, so logging
+    /// Opens (creating if needed) `<exe dir>/logs/session-<attempt>.jsonl`.
+    /// Returns an inert writer when the root dir is unavailable, so logging
     /// never breaks a download.
-    pub fn open(state_dir: Option<&Path>, task_id: &str, attempt_id: &str) -> Self {
-        let dir = state_dir.map(|p| p.join(LOG_DIR_NAME));
+    pub fn open(root: Option<&Path>, task_id: &str, attempt_id: &str) -> Self {
+        let dir = root.map(|p| p.join(LOG_DIR_NAME));
         let file_name = format!("session-{}-{}.jsonl", safe_component(task_id), safe_component(attempt_id));
         if let Some(dir) = &dir {
             if init_dir(dir).is_ok() {
@@ -39,6 +39,7 @@ impl SiteLog {
                     concat!(
                         "RustCatch site-conversation logs\n",
                         "================================\n\n",
+                        "Location: next to rustcatch.exe, in the logs\\ folder.\n\n",
                         "Each session-*.jsonl is one download attempt, one JSON object per line:\n",
                         "  meta      - start context (url, argv, proxy/CPU, component set)\n",
                         "  stdout    - raw yt-dlp stdout line\n",
