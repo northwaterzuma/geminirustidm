@@ -3,7 +3,7 @@
 
 use crate::bridge::{BridgeHandler, BridgeRuntime, start_bridge_server_with_handler};
 use crate::core::AppCore;
-use crate::runner::spawn_worker;
+use crate::runner::spawn_worker_with_log_dir;
 use crate::store::StateStore;
 use mdm_ipc::BrowserBridgeResponse;
 use std::path::PathBuf;
@@ -39,7 +39,8 @@ impl AppService {
         wake: Arc<dyn Fn() + Send + Sync>,
         visible: Arc<AtomicBool>,
     ) -> Self {
-        let (worker, events) = spawn_worker();
+        // SiteLog::open appends LOG_DIR_NAME itself; pass the state dir root.
+        let (worker, events) = spawn_worker_with_log_dir(Some(state_dir.clone()));
         let (store, load_warning) = match StateStore::open(&state_dir) {
             Ok(store) => (store, None),
             Err(err) => (
@@ -180,6 +181,7 @@ pub fn unavailable_response(request_id: &str, message: impl Into<String>) -> Bro
 mod tests {
     use super::*;
     use crate::core::LogLevel;
+    use crate::runner::spawn_worker;
     use mdm_ipc::{ControlOp, TaskState};
 
     #[test]

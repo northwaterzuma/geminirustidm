@@ -1,0 +1,33 @@
+# v0.2.4 — 独立站点对话日志目录
+
+## 需求
+
+齐哥：设一个单独的日志目录，把所有与网站对话产生的日志放进去，便于 AI 排查。
+
+## 实现
+
+- 新增 `crates/app/src/site_log.rs`：
+  - `<state_dir>/logs/` 目录，每次下载一个 `session-<task>-<attempt>.jsonl`，另有 `index.jsonl` 摘要和 `README.txt` 说明。
+  - 记录四类行：`meta`（URL、完整 argv、组件集、代理上下文）、`stdout`（yt-dlp 每行原始输出）、`stderr`（每行原始错误）、`result`（成功/取消/失败与错误分类）。
+  - `SiteLogOutcome` Drop guard 保证所有退出路径（取消、组件闸门拒绝、spawn 失败、成功）都写 `result`。
+  - 脱敏：Cookie / Set-Cookie / Authorization 头值，URL 里 token/sig/key/password 等参数。
+  - `network_context()` 记录进程环境变量代理、Windows 系统代理（注册表）、实际 `--proxy` 参数、`child_env_cleared`、`direct_connection`。
+- `runner.rs`：`spawn_worker_with_log_dir()` 把 state_dir 传入 worker；在 spec 构造后写 meta，stdout/stderr 逐行写，guard 写 result。
+- `service.rs`：生产路径用带日志目录的 worker；测试仍用无日志的 `spawn_worker()`。
+- `docs/CLI.md`：新增「站点对话日志」章节。
+- `crates/app/Cargo.toml`：windows-sys 增加 `Win32_System_Registry` feature 读取系统代理。
+
+## 验证
+
+- workspace 全量测试全绿（含新增 `site_log_is_written_with_meta_and_result`、`redacts_cookie_header_and_query_token`）。
+- 真机（v0.2.3 发布包组件 + 新 exe，headless 提交真实 Shorts `110LKKEXajs`）：
+  - 生成 `<state_dir>/logs/{README.txt,index.jsonl,session-task-1-att-1.jsonl}`。
+  - session 内容：meta×1、stdout×6、stderr×4、result×1。
+  - result 带真实错误：`Media pipeline classified error as AuthRejected: ... Requested format is not available`。
+  - meta.network：`child_env_cleared=true`、`direct_connection=true`、`process_env.HTTPS_PROXY=http://127.0.0.1:51182`、`system_proxy.enabled=false/server=127.0.0.1:4546`、`yt_dlp_proxy_arg=null`。一眼可判「浏览器走代理、程序直连」。
+
+## 边界
+
+- 只记录下载 worker 与站点的交互；GUI 应用事件仍写 `state/rustcatch.log`。
+- 文件只追加不轮转，需自行清理。
+- 脱敏覆盖常见密钥形式；非常规自定义 header 名不做保证。

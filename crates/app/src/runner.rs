@@ -66,6 +66,7 @@ struct RunningTask {
 struct WorkerShared {
     running: Mutex<HashMap<String, Arc<RunningTask>>>,
     pre_cancelled: Mutex<HashSet<String>>,
+    log_dir: Option<PathBuf>,
 }
 
 #[derive(Clone)]
@@ -146,9 +147,19 @@ pub fn kill_process_tree(pid: u32) {
 }
 
 pub fn spawn_worker() -> (WorkerHandle, Receiver<WorkerEvent>) {
+    spawn_worker_with_log_dir(None)
+}
+
+/// Same worker, but site-conversation logs are written under `state_dir/log_dir`.
+pub fn spawn_worker_with_log_dir(
+    log_dir: Option<PathBuf>,
+) -> (WorkerHandle, Receiver<WorkerEvent>) {
     let (start_tx, start_rx) = mpsc::channel::<StartRequest>();
     let (event_tx, event_rx) = mpsc::channel::<WorkerEvent>();
-    let shared = Arc::new(WorkerShared::default());
+    let shared = Arc::new(WorkerShared {
+        log_dir,
+        ..WorkerShared::default()
+    });
     let shared_for_thread = Arc::clone(&shared);
     thread::spawn(move || {
         while let Ok(request) = start_rx.recv() {
@@ -175,7 +186,7 @@ pub fn spawn_worker() -> (WorkerHandle, Receiver<WorkerEvent>) {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(key.clone(), Arc::clone(&running));
-            handle_request(request, &event_tx, &running);
+            handle_request(request, &event_tx, &running, shared_for_thread.log_dir.as_deref());
             shared_for_thread
                 .running
                 .lock()
@@ -399,6 +410,54 @@ fn parse_downloaded_bytes(line: &str) -> Option<u64> {
     }
 }
 
+/// Writes the terminal `result` record on drop, whatever path `handle_request`
+/// takes. Explicit success/cancel/error can be set by the caller.
+struct SiteLogOutcome<'a> {
+    log: &'a crate::site_log::SiteLog,
+    success: bool,
+    cancelled: bool,
+    error: Option<String>,
+}
+
+impl<'a> SiteLogOutcome<'a> {
+    fn new(log: &'a crate::site_log::SiteLog) -> Self {
+        Self {
+            log,
+            success: false,
+            cancelled: false,
+            error: Some("未完成（worker 提前退出）".to_string()),
+        }
+    }
+
+    fn succeed(&mut self) {
+        self.success = true;
+        self.error = None;
+    }
+
+    fn cancel(&mut self) {
+        self.cancelled = true;
+        self.error = None;
+    }
+
+    fn fail(&mut self, message: impl Into<String>) {
+        self.error = Some(message.into());
+    }
+}
+
+impl Drop for SiteLogOutcome<'_> {
+    fn drop(&mut self) {
+        self.log.write(
+            &crate::site_log::result_record(
+                self.success,
+                self.cancelled,
+                self.error.as_deref(),
+                None,
+            ),
+            true,
+        );
+    }
+}
+
 /// yt-dlp prints a deprecation notice when cookies are passed via `--add-header`;
 /// it is harmless and must not be logged as an error line.
 fn strip_deprecation_warnings(stderr: &str) -> String {
@@ -411,10 +470,24 @@ fn strip_deprecation_warnings(stderr: &str) -> String {
         .to_string()
 }
 
-fn handle_request(request: StartRequest, event_tx: &Sender<WorkerEvent>, running: &RunningTask) {
+fn handle_request(
+    request: StartRequest,
+    event_tx: &Sender<WorkerEvent>,
+    running: &RunningTask,
+    log_dir: Option<&Path>,
+) {
     if running.cancelled.load(Ordering::SeqCst) {
         return;
     }
+    let site_log = crate::site_log::SiteLog::open(
+        log_dir,
+        &request.task_id,
+        &request.attempt_id,
+    );
+    // A Drop guard guarantees a `result` line on every exit path (cancel,
+    // component-gate rejection, spawn error, success), so no session file is
+    // ever left without an outcome for the AI to read.
+    let mut outcome_state = SiteLogOutcome::new(&site_log);
     log(
         event_tx,
         &request.task_id,
@@ -429,6 +502,7 @@ fn handle_request(request: StartRequest, event_tx: &Sender<WorkerEvent>, running
         Ok(manifest) => manifest,
         Err(error) => {
             log(event_tx, &request.task_id, error.message.clone());
+            outcome_state.fail(&error.message);
             fail(event_tx, &request.task_id, &request.attempt_id, error);
             return;
         }
@@ -441,6 +515,7 @@ fn handle_request(request: StartRequest, event_tx: &Sender<WorkerEvent>, running
                 error.message
             );
             log(event_tx, &request.task_id, &message);
+            outcome_state.fail(&message);
             fail(
                 event_tx,
                 &request.task_id,
@@ -470,6 +545,7 @@ fn handle_request(request: StartRequest, event_tx: &Sender<WorkerEvent>, running
                 retryable: false,
                 retry_after_ms: None,
             };
+            outcome_state.fail(&error.message);
             fail(event_tx, &request.task_id, &request.attempt_id, error);
             return;
         }
@@ -489,6 +565,7 @@ fn handle_request(request: StartRequest, event_tx: &Sender<WorkerEvent>, running
             retry_after_ms: None,
         };
         log(event_tx, &request.task_id, detail.message.clone());
+        outcome_state.fail(&detail.message);
         fail(event_tx, &request.task_id, &request.attempt_id, detail);
         return;
     }
@@ -533,6 +610,28 @@ fn handle_request(request: StartRequest, event_tx: &Sender<WorkerEvent>, running
                 "执行命令: {}（argv 由受控构造器生成，不经 shell）",
                 spec.executable
             ),
+        );
+
+        // Forensic record: exact argv and network context, before any process
+        // is spawned. The effective proxy here is the `--proxy` value the
+        // controlled constructor produced (empty means direct connection).
+        let effective_proxy = spec
+            .args
+            .iter()
+            .position(|a| a == "--proxy")
+            .and_then(|i| spec.args.get(i + 1))
+            .cloned()
+            .unwrap_or_default();
+        site_log.write(
+            &crate::site_log::meta_record(
+                &request.task_id,
+                &request.attempt_id,
+                page_url,
+                &spec.args,
+                &component_set_id,
+                &crate::site_log::network_context(&effective_proxy, true),
+            ),
+            true,
         );
 
         let mut command = Command::new(&spec.executable);
@@ -581,6 +680,7 @@ fn handle_request(request: StartRequest, event_tx: &Sender<WorkerEvent>, running
                 }
             };
             log(event_tx, &request.task_id, line.clone());
+            site_log.write(&crate::site_log::stream_record("stdout", &line), false);
             if let Some(bytes) = parse_downloaded_bytes(&line) {
                 let _ = event_tx.send(WorkerEvent::Progress {
                     task_id: request.task_id.clone(),
@@ -599,6 +699,9 @@ fn handle_request(request: StartRequest, event_tx: &Sender<WorkerEvent>, running
         })?;
         let cancelled = running.cancelled.load(Ordering::SeqCst);
         let stderr_text = strip_deprecation_warnings(&stderr_thread.join().unwrap_or_default());
+        for line in stderr_text.lines() {
+            site_log.write(&crate::site_log::stream_record("stderr", line), false);
+        }
         if !stderr_text.trim().is_empty() && !cancelled {
             log(
                 event_tx,
@@ -617,6 +720,7 @@ fn handle_request(request: StartRequest, event_tx: &Sender<WorkerEvent>, running
     let mut current_url = request.page_url.clone();
     let (success, stderr_text) = match run_once(&current_url, event_tx, &request) {
         Ok(outcome) if outcome.cancelled => {
+            outcome_state.cancel();
             log(
                 event_tx,
                 &request.task_id,
@@ -624,7 +728,10 @@ fn handle_request(request: StartRequest, event_tx: &Sender<WorkerEvent>, running
             );
             return;
         }
-        Ok(RunOutcome { success: true, stderr, .. }) => (true, stderr),
+        Ok(RunOutcome { success: true, stderr, .. }) => {
+            outcome_state.succeed();
+            (true, stderr)
+        }
         Ok(outcome) => {
             let stderr = outcome.stderr;
             let stdout_lines = outcome.stdout_lines;
@@ -647,6 +754,7 @@ fn handle_request(request: StartRequest, event_tx: &Sender<WorkerEvent>, running
                 current_url = real_url;
                 match run_once(&current_url, event_tx, &request) {
                     Ok(outcome) if outcome.cancelled => {
+                        outcome_state.cancel();
                         log(
                             event_tx,
                             &request.task_id,
@@ -654,9 +762,15 @@ fn handle_request(request: StartRequest, event_tx: &Sender<WorkerEvent>, running
                         );
                         return;
                     }
-                    Ok(outcome) => (outcome.success, outcome.stderr),
+                    Ok(outcome) => {
+                        if outcome.success {
+                            outcome_state.succeed();
+                        }
+                        (outcome.success, outcome.stderr)
+                    }
                     Err(error) => {
-                        fail(event_tx, &request.task_id, &request.attempt_id, error);
+                        outcome_state.fail(&error.message);
+            fail(event_tx, &request.task_id, &request.attempt_id, error);
                         return;
                     }
                 }
@@ -672,11 +786,13 @@ fn handle_request(request: StartRequest, event_tx: &Sender<WorkerEvent>, running
                 } else {
                     error
                 };
-                fail(event_tx, &request.task_id, &request.attempt_id, error);
+                outcome_state.fail(&error.message);
+            fail(event_tx, &request.task_id, &request.attempt_id, error);
                 return;
             }
         }
         Err(error) => {
+            outcome_state.fail(&error.message);
             fail(event_tx, &request.task_id, &request.attempt_id, error);
             return;
         }
@@ -720,6 +836,7 @@ fn handle_request(request: StartRequest, event_tx: &Sender<WorkerEvent>, running
         } else {
             error
         };
+        outcome_state.fail(&error.message);
         fail(event_tx, &request.task_id, &request.attempt_id, error);
     }
 }
@@ -727,6 +844,47 @@ fn handle_request(request: StartRequest, event_tx: &Sender<WorkerEvent>, running
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn site_log_is_written_with_meta_and_result() {
+        let dir = std::env::temp_dir().join(format!("rc-sitelog-{}", uuid::Uuid::new_v4()));
+        let log_root = dir.join("logs");
+        let (handle, events) = spawn_worker_with_log_dir(Some(dir.clone()));
+        handle.start(StartRequest {
+            task_id: "task-site-log".to_string(),
+            attempt_id: "att-site-log".to_string(),
+            page_url: "https://youtu.be/abc?token=SECRET".to_string(),
+            file_name_hint: "abc.mp4".to_string(),
+            output_dir: None,
+            media_intent: None,
+            request_headers: RequestHeaders::default(),
+        });
+        // Component gate rejects before any network call; a result line must
+        // still be present via the Drop guard.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            if matches!(events.recv_timeout(std::time::Duration::from_millis(100)), Ok(WorkerEvent::Failed { .. })) {
+                break;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let files: Vec<_> = std::fs::read_dir(&log_root)
+            .expect("logs dir created")
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        assert!(files.iter().any(|p| p.file_name().unwrap().to_string_lossy() == "README.txt"));
+        assert!(files.iter().any(|p| p.file_name().unwrap().to_string_lossy() == "index.jsonl"));
+        let session = files
+            .iter()
+            .find(|p| p.file_name().unwrap().to_string_lossy().starts_with("session-"))
+            .expect("session file created");
+        let text = std::fs::read_to_string(session).unwrap();
+        assert!(text.contains("\"kind\":\"meta\""), "{}", text);
+        assert!(text.contains("\"kind\":\"result\""), "{}", text);
+        assert!(!text.contains("SECRET"), "URL token must be redacted: {}", text);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn unresolved_component_lock_reports_tool_unavailable() {

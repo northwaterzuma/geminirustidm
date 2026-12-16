@@ -465,3 +465,14 @@ build --release 均完成。证据：GitHub Actions run 页面。上一个稳定
 - CI run `49688433399` 4/4 success；Release run `49688458358` success。
 - zip 210,404,874 B，SHA-256 `a81056a9227b9e08623ea1d9fb5543293f49c71bfa69991cc849e4dc1485741b`；包内 exe 7,304,192 B，扩展图标为 v3，组件锁 `resolved_verified`。
 - 发布包真机截图 `rel_ui.png`：新蓝紫图标、窗口 915×597、中文与工具栏正常。
+
+## 独立站点对话日志目录（2026-12-16，v0.2.4）
+
+齐哥要求把与网站对话的日志单独成目录便于 AI 排查。
+
+- 新增 `site_log.rs`：`<state_dir>/logs/` 下每次下载一个 JSONL 会话文件（meta/stdout/stderr/result）+ index.jsonl + README.txt。
+- `SiteLogOutcome` Drop guard 保证所有退出路径都写结果；Cookie/Authorization/URL token 落盘前脱敏。
+- meta.network 记录进程代理环境变量、Windows 系统代理、yt-dlp `--proxy`、`direct_connection`——「浏览器能播、程序 403」一眼可判是直连。
+- `runner.rs` 新增 `spawn_worker_with_log_dir`，`service.rs` 生产路径接入；CLI.md 补章节；workspace 测试全绿。
+- 真机验证：真实 Shorts 地址生成完整日志，result 带 AuthRejected 真实错误，meta 显示 direct_connection=true。
+- 证据：`evidence/RELEASE-v0.2.4-site-logs/RESULTS.md`。

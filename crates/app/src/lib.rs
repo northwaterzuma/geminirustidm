@@ -12,6 +12,7 @@ pub mod recycle;
 pub mod runner;
 pub mod scheduler;
 pub mod service;
+pub mod site_log;
 pub mod single_instance;
 pub mod tray;
 pub mod store;

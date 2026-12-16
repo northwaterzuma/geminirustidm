@@ -149,7 +149,8 @@ state/instance.lock    单实例文件锁（std File::try_lock）
 state/tasks.json       任务快照：tasks / task_by_idem / tombstones / 计数器
 state/tasks.json.bak   上一次状态变更快照（损坏回退）
 state/settings.json    download_dir / close_to_tray
-state/rustcatch.log    追加式诊断日志（每行一个 JSON：time/level/task_id/message）
+state/rustcatch.log    追加式应用日志（每行一个 JSON：time/level/task_id/message）
+state/logs/            站点对话日志目录（见下）
 ```
 - 写入方式：临时文件 → fsync → rename 覆盖；任务状态变更与设置**立即同步落盘**。
 - 字节进度只会标脏，由后台线程每 **3 秒**节流落盘；完成/失败/暂停/取消/退出立即落盘。
@@ -172,5 +173,23 @@ state/rustcatch.log    追加式诊断日志（每行一个 JSON：time/level/ta
 - GUI 内存日志是 500 行环，重启后清空；但每次 `push_log` 同时追加一行 JSON 到
   `<state_dir>/rustcatch.log`，含 yt-dlp 原始 stdout/stderr 与错误分类，可跨重启研判。
   该文件只追加不轮转，长期运行需自行清理。日志写入失败不影响下载。
+
+### 站点对话日志（供 AI 排查，v0.2.4 起）
+
+每次下载在 `<state_dir>/logs/` 下留下独立记录，与 500 行内存环无关、完整不截断：
+
+```
+state/logs/README.txt                       目录说明
+state/logs/index.jsonl                      每次会话一行摘要（meta/result）
+state/logs/session-<task>-<attempt>.jsonl   单次会话全量记录
+```
+
+- 每个 session 文件按时间顺序记录：`meta`（URL、完整 argv、组件集、代理上下文）、
+  `stdout`（yt-dlp 每一行原始输出）、`stderr`（每一行原始错误）、`result`（成功/取消/失败与错误分类）。
+- `meta.network` 直接给出研判关键：进程环境变量 HTTP(S)_PROXY/ALL_PROXY、Windows 系统代理开关与地址、
+  实际传给 yt-dlp 的 `--proxy` 值、`child_env_cleared` 与 `direct_connection`。
+  受控子进程以 `env_clear()` 启动，默认无代理直连——浏览器能播而程序 403 时先看这里。
+- Cookie / Authorization 头、URL 中的 token/sig/key 等敏感值在落盘前脱敏为 `<redacted>`。
+- 文件只追加不轮转，长期运行需自行清理；写日志失败不影响下载。
 - `delete-files` 只处理任务记录中的成品路径，不扫描目录猜测文件。
 - `wait` 是客户端轮询，不占用桌面端命令处理线程。
